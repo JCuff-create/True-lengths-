@@ -24,7 +24,6 @@ import {
   newId,
   appointmentConstraintsForRole,
   giftCardConstraintsForRole,
-  notificationConstraintsForRole,
 } from '../lib/salonStore';
 import { buildBookableStylistDirectory } from '../lib/stylistDirectory';
 import { inventoryVisibleToRole } from '../lib/inventoryRestock';
@@ -85,12 +84,11 @@ export function useSalonStore(actor: SalonActor | null) {
       setDataLoading(false);
       return;
     }
-    let pending = isStaff ? 10 : 8;
-    let sharedNotifications: AppNotification[] = [];
+    let pending = isStaff ? 9 : 7;
     let inboxNotifications: AppNotification[] = [];
     setNotifications([]);
     const publishNotifications = () => setNotifications(
-      [...sharedNotifications, ...inboxNotifications].sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)))
+      [...inboxNotifications].sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)))
     );
     const done = () => {
       pending -= 1;
@@ -134,16 +132,6 @@ export function useSalonStore(actor: SalonActor | null) {
         },
         undefined,
         giftCardConstraintsForRole(actor.role, actor.uid)
-      ),
-      subscribeSalonCollection<AppNotification>(
-        SALON_COLLECTIONS.notifications,
-        (items) => {
-          sharedNotifications = items;
-          publishNotifications();
-          done();
-        },
-        undefined,
-        notificationConstraintsForRole(actor.role)
       ),
       onSnapshot(collection(db, 'users', actor.uid, 'notifications'), (snapshot) => {
         inboxNotifications = snapshot.docs.map((doc) => ({ ...doc.data(), id: doc.id, recipientUid: actor.uid } as AppNotification));

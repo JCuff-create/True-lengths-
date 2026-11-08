@@ -96,7 +96,6 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
       const updated: UserProfile = {
         ...currentUser,
         name: editName.trim(),
-        email: editEmail.trim(),
         phone: editPhone.trim(),
         avatar,
         hairType: editHairType,
@@ -243,7 +242,8 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                   <input
                     type="email"
                     value={editEmail}
-                    onChange={(e) => setEditEmail(e.target.value)}
+                    readOnly
+                    aria-label="Sign-in email (read only)"
                     required
                     className="w-full px-3 py-2 bg-white border border-[#B68A4C]/30 rounded-xl text-xs text-[#2D2D2D] focus:outline-none focus:ring-2 focus:ring-[#8B5E34]"
                   />

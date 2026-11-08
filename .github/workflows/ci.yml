@@ -35,6 +35,9 @@ jobs:
       - name: Marketing tests
         run: npm run test:marketing
 
+      - name: Loyalty and profile tests
+        run: npm run test:loyalty
+
       - name: Build
         run: npm run build
 

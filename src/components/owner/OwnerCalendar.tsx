@@ -31,7 +31,7 @@ interface OwnerCalendarProps {
   stylists: Stylist[];
   services?: Service[];
   onAddAppointment?: (newApt: Appointment) => void;
-  onUpdateStatus?: (id: string, status: 'upcoming' | 'in_progress' | 'completed') => void;
+  onUpdateStatus?: (id: string, status: 'upcoming' | 'in_progress' | 'completed') => Promise<void>;
   onSendReminder?: (apt: Appointment) => void;
   onDeleteAppointment?: (id: string) => void;
 }
@@ -72,6 +72,15 @@ export const OwnerCalendar: React.FC<OwnerCalendarProps> = ({
 
   // Selected Appointment Detail Modal / Drawer
   const [selectedAptDetail, setSelectedAptDetail] = useState<Appointment | null>(null);
+  const [statusPending, setStatusPending] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const updateServiceStatus = async (id: string, status: 'in_progress' | 'completed') => {
+    if (!onUpdateStatus || statusPending) return;
+    setStatusPending(true); setStatusError(null);
+    try { await onUpdateStatus(id, status); setSelectedAptDetail(null); }
+    catch (error) { setStatusError(error instanceof Error ? error.message : 'Service status was not confirmed. Please retry.'); }
+    finally { setStatusPending(false); }
+  };
 
   // Toast Banner for 1-Day Reminder confirmation
   const [reminderToast, setReminderToast] = useState<string | null>(null);
@@ -1070,24 +1079,21 @@ export const OwnerCalendar: React.FC<OwnerCalendarProps> = ({
               )}
 
               {/* Status Update Actions */}
+              {statusError && <p role="alert" className="text-sm text-rose-300">{statusError}</p>}
               {onUpdateStatus && selectedAptDetail.status !== 'completed' && selectedAptDetail.status !== 'canceled' && (
                 <div className="flex items-center gap-2 pt-2">
                   {selectedAptDetail.status === 'upcoming' && (
                     <button
-                      onClick={() => {
-                        onUpdateStatus(selectedAptDetail.id, 'in_progress');
-                        setSelectedAptDetail(null);
-                      }}
+                      disabled={statusPending}
+                      onClick={() => void updateServiceStatus(selectedAptDetail.id, 'in_progress')}
                       className="flex-1 py-2.5 rounded-xl bg-[#B68A4C] hover:bg-[#8B5E34] text-[#FAF8F5] font-bold text-xs"
                     >
                       Start Service
                     </button>
                   )}
                   <button
-                    onClick={() => {
-                      onUpdateStatus(selectedAptDetail.id, 'completed');
-                      setSelectedAptDetail(null);
-                    }}
+                    disabled={statusPending}
+                    onClick={() => void updateServiceStatus(selectedAptDetail.id, 'completed')}
                     className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs"
                   >
                     Mark Completed

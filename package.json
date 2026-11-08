@@ -11,6 +11,7 @@
     "clean": "rm -rf dist server.cjs",
     "lint": "tsc --noEmit",
     "test:ai": "node --import tsx --test tests/assistant.test.ts tests/assistantClient.test.ts tests/aiAccess.test.ts",
+    "test:ai:rules": "firebase emulators:exec --only firestore --project demo-truelengths-ai \"node --import tsx tests/aiSecurity.emulator.mjs\"",
     "test:inventory": "node --import tsx --test tests/inventory.test.ts",
     "test:avatar": "node --import tsx --test tests/avatarUpload.test.ts",
     "test:password-reset": "node --import tsx --test tests/passwordReset.test.ts",
@@ -18,7 +19,8 @@
     "test:stylist-directory": "node --import tsx --test tests/stylistDirectory.test.ts",
     "test:rules": "firebase emulators:exec --only firestore --project massive-ridge-298sv \"node --import tsx tests/firestore.rules.test.mjs\"",
     "test:inventory-restock": "node --import tsx --test tests/inventoryRestock.test.ts",
-    "test:marketing": "node --import tsx --test tests/marketing.test.ts"
+    "test:marketing": "node --import tsx --test tests/marketing.test.ts",
+    "test:loyalty": "node --import tsx --test tests/loyalty.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

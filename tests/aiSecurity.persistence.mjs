@@ -13,6 +13,8 @@ export async function runAiSecurityChecks(testEnv, check) {
   if (!process.env.FIRESTORE_EMULATOR_HOST) throw new Error('AI security tests require the Firestore emulator');
   const admin = initializeApp({ projectId: testEnv.projectId }, `ai-security-${randomUUID()}`);
   const db = getFirestore(admin);
+  const secondAdmin = initializeApp({ projectId: testEnv.projectId }, `ai-security-second-${randomUUID()}`);
+  const secondDb = getFirestore(secondAdmin);
   const salon = 'ai-security-salon';
   const profiles = {
     'ai-a': { role: 'customer', status: 'active', salonId: salon },
@@ -22,6 +24,8 @@ export async function runAiSecurityChecks(testEnv, check) {
     'ai-pending': { role: 'stylist', status: 'pending', salonId: salon },
     'ai-stylist': { role: 'stylist', status: 'active', salonId: salon },
     'ai-outsider': { role: 'owner', status: 'active', salonId: 'ai-other-salon' },
+    'ai-unassigned-owner': { role: 'owner', status: 'active' },
+    'ai-unassigned-customer': { role: 'customer', status: 'active' },
   };
   for (const [uid, profile] of Object.entries(profiles)) await db.doc(`users/${uid}`).set(profile);
   await db.doc('appointments/ai-salon-completed').set({ salonId: salon, status: 'completed', price: 125, serviceName: 'Silk Press', customerName: 'PRIVATE_CUSTOMER', customerPhone: 'PRIVATE_PHONE' });
@@ -38,7 +42,7 @@ export async function runAiSecurityChecks(testEnv, check) {
     const snapshot = await db.collection('aiUsage').get();
     const batch = db.batch(); snapshot.docs.forEach((doc) => batch.delete(doc.ref)); await batch.commit();
   };
-  const access = (limits = {}) => createAiAccess({ db, verifyToken, now: () => time, limits: { ...defaults, ...limits } });
+  const access = (limits = {}, store = db) => createAiAccess({ db: store, verifyToken, now: () => time, limits: { ...defaults, ...limits } });
   async function withApi(security, generate, run) {
     const app = express(); app.use(express.json());
     const options = { access: security, generate, model: 'fixture-model' };
@@ -55,6 +59,17 @@ export async function runAiSecurityChecks(testEnv, check) {
   }
   const reply = async () => ({ text: 'Fixture reply' });
   try {
+    await check('AI requires explicit salon membership before quota reservation or generation', async () => {
+      await clear(); let calls = 0;
+      await withApi(access(), async () => { calls++; return reply(); }, async (post) => {
+        for (const uid of ['ai-unassigned-owner', 'ai-unassigned-customer']) {
+          for (const route of ['owner', 'customer', 'copy']) {
+            assert.equal((await post(route, uid, { prompt: 'Summarize', salonId: salon, segment: 'All Customers', channel: 'sms', title: 'Fixture' })).status, 403);
+          }
+        }
+      });
+      assert.equal(calls, 0); assert.equal((await db.collection('aiUsage').get()).size, 0);
+    });
     await check('AI signed-out, expired, revoked and invalid tokens are rejected before generation', async () => {
       await clear(); let calls = 0;
       await withApi(access(), async () => { calls++; return reply(); }, async (post) => {
@@ -149,17 +164,41 @@ export async function runAiSecurityChecks(testEnv, check) {
         assert.equal(calls, limits.salonPerDay ? 1 : 0);
       }
     });
-    await check('AI concurrent requests across service instances cannot overspend a shared quota', async () => {
-      await clear(); let calls = 0;
-      const generate = async () => { calls++; return reply(); };
-      await withApi(access({ salonPerDay: 2 }), generate, async (postA) => {
-        await withApi(access({ salonPerDay: 2 }), generate, async (postB) => {
-          const responses = await Promise.all(Array.from({ length: 6 }, (_, index) => (index % 2 ? postA : postB)('customer', index % 2 ? 'ai-a' : 'ai-b')));
-          assert.equal(responses.filter((response) => response.status === 200).length, 2);
-          assert(responses.every((response) => [200, 429].includes(response.status)));
+    await check('AI concurrent requests across two app instances and independent database clients cannot overspend user or salon quotas', async () => {
+      for (const scope of ['userPerMinute', 'userPerDay', 'salonPerMinute', 'salonPerDay']) {
+        await clear(); const providerCalls = [0, 0];
+        const generate = (instance) => async () => { providerCalls[instance]++; return reply(); };
+        await withApi(access({ [scope]: 2 }), generate(0), async (postA) => {
+          await withApi(access({ [scope]: 2 }, secondDb), generate(1), async (postB) => {
+            const responses = await Promise.all(Array.from({ length: 6 }, (_, index) => (index % 2 ? postA : postB)('customer', scope.startsWith('user') ? 'ai-a' : index % 2 ? 'ai-a' : 'ai-b')));
+            assert.equal(responses.filter((response) => response.status === 200).length, 2, scope);
+            assert.equal(responses.filter((response) => response.status === 429).length, 4, scope);
+            assert.equal(providerCalls[0] + providerCalls[1], 2, 'Only admitted requests reach either provider');
+            const before = [...providerCalls];
+            assert.equal((await postA('customer', 'ai-a')).status, 429);
+            assert.equal((await postB('customer', scope.startsWith('user') ? 'ai-a' : 'ai-b')).status, 429);
+            assert.deepEqual(providerCalls, before, 'Exhausted requests must not reach either provider');
+            const counters = await secondDb.collection('aiUsage').get();
+            assert(counters.docs.some((doc) => doc.id.startsWith(scope.startsWith('user') ? 'user_' : 'salon_') && doc.data().requests === 2));
+          });
         });
+      }
+    });
+    await check('AI real admission plus provider timeout preserves the shared reservation and blocks retry before generation', async () => {
+      await clear(); let calls = 0; let providerSignal;
+      await withApi(access({ userPerDay: 1, requestTimeoutMs: 1000 }), async (request) => {
+        calls++; providerSignal = request.config.abortSignal;
+        return new Promise(() => {}); // Mock provider deliberately ignores abort.
+      }, async (postA) => {
+        const response = await postA('customer', 'ai-a');
+        assert.equal(response.status, 504); assert.equal((await response.json()).error.code, 'AI_TIMEOUT');
+        assert.equal(calls, 1); assert.equal(providerSignal.aborted, true);
+        await withApi(access({ userPerDay: 1 }, secondDb), async () => { calls++; return reply(); }, async (postB) => {
+          const retry = await postB('customer', 'ai-a');
+          assert.equal(retry.status, 429); assert.equal((await retry.json()).error.code, 'AI_QUOTA_EXHAUSTED');
+        });
+        assert.equal(calls, 1, 'A timed-out admission cannot be retried on another instance without quota');
       });
-      assert.equal(calls, 2);
     });
     await check('AI provider failures consume their reserved allowance and cannot reset quotas', async () => {
       await clear(); let calls = 0;
@@ -203,5 +242,5 @@ export async function runAiSecurityChecks(testEnv, check) {
         await assertFails(setDoc(doc(testEnv.authenticatedContext(uid).firestore(), 'aiUsage/forged'), { requests: 0 }));
       }
     });
-  } finally { await deleteApp(admin); }
+  } finally { await deleteApp(secondAdmin); await deleteApp(admin); }
 }

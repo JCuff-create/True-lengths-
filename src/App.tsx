@@ -1,4 +1,6 @@
 import React, { useState, useMemo, useCallback } from 'react';
+import { doc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { redeemLoyaltyReward, requestAppointmentStatus } from './lib/loyaltyClient';
 import {
   UserRole,
   UserProfile,
@@ -168,7 +170,7 @@ function SalonAppContent() {
   };
 
   const addNotification = useCallback(
-    async (notif: Omit<AppNotification, 'id' | 'timestamp' | 'read'>) => {
+    async (notif: Omit<AppNotification, 'id' | 'timestamp' | 'read'> & { appointmentId?: string }) => {
       const newNotif: AppNotification = {
         ...notif,
         id: newId('notif'),
@@ -176,14 +178,22 @@ function SalonAppContent() {
         read: false,
       };
       try {
-        await save('notifications', newNotif.id, { ...newNotif });
-        pushToast(newNotif);
+        if (notif.appointmentId) {
+          if (!firebaseUser) throw new Error('Sign in to send appointment notifications.');
+          const response = await fetch('/api/notifications/send', {
+            method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await firebaseUser.getIdToken()}` },
+            body: JSON.stringify({ type: notif.type, appointmentId: notif.appointmentId }), signal: AbortSignal.timeout(20000),
+          });
+          if (!response.ok) throw new Error('Appointment notification delivery was not confirmed.');
+        } else {
+          // Local action feedback is not a staff announcement or shared delivery.
+          pushToast(newNotif);
+        }
       } catch (err: any) {
         console.error('Notification save failed:', err);
-        pushToast(newNotif);
       }
     },
-    [save, newId]
+    [firebaseUser]
   );
 
   const handleDismissToast = (id: string) => {
@@ -276,21 +286,19 @@ function SalonAppContent() {
             }
           : newApt;
       await save('appointments', aptToSave.id, { ...aptToSave });
-      if (userProfile?.role === 'customer' && userProfile.uid) {
-        const pts = (userProfile.loyaltyPoints || 0) + Math.round(aptToSave.price || 0);
-        await updateOwnProfile({ loyaltyPoints: pts });
-      }
       if (effectiveRole === 'customer') setCurrentView('appointments');
       await addNotification({
         title: 'Appointment Confirmed',
         message: `${aptToSave.serviceName} with ${aptToSave.stylistName} is set for ${aptToSave.date} at ${aptToSave.time}.`,
         type: 'booking_confirmation',
+        appointmentId: aptToSave.id,
         targetRole: 'customer',
       });
       await addNotification({
         title: 'New Booking Assigned',
         message: `${aptToSave.customerName} booked ${aptToSave.serviceName} on ${aptToSave.date} at ${aptToSave.time}.`,
         type: 'new_booking',
+        appointmentId: aptToSave.id,
         targetRole: 'stylist',
       });
       await addNotification({
@@ -314,6 +322,7 @@ function SalonAppContent() {
           title: 'Appointment Reminder',
           message: `Reminder: ${apt.serviceName} with ${apt.stylistName} on ${apt.date} at ${apt.time}.`,
           type: 'booking_confirmation',
+          appointmentId: apt.id,
           targetRole: 'customer',
         });
       } catch (err: any) {
@@ -327,11 +336,12 @@ function SalonAppContent() {
     const apt = appointments.find((a) => a.id === id);
     if (!apt) return;
     try {
-      await save('appointments', id, { ...apt, status: 'canceled' });
+      await updateDoc(doc(db, 'appointments', id), { status: 'canceled', updatedAt: serverTimestamp() });
       await addNotification({
         title: 'Appointment Canceled',
         message: `${apt.serviceName} on ${apt.date} has been canceled.`,
         type: 'status_update',
+        appointmentId: apt.id,
         targetRole: 'customer',
       });
     } catch (err: any) {
@@ -343,7 +353,8 @@ function SalonAppContent() {
     const apt = appointments.find((a) => a.id === id);
     if (!apt) return;
     try {
-      await save('appointments', id, { ...apt, status });
+      if (!firebaseUser) throw new Error('Sign in to update service status.');
+      await requestAppointmentStatus(id, status, await firebaseUser.getIdToken());
       const statusLabel =
         status === 'in_progress'
           ? 'is now in progress'
@@ -354,10 +365,11 @@ function SalonAppContent() {
         title: 'Service Status Updated',
         message: `Your ${apt.serviceName} with ${apt.stylistName} ${statusLabel}.`,
         type: 'status_update',
+        appointmentId: apt.id,
         targetRole: 'customer',
       });
     } catch (err: any) {
-      alert(err.message || 'Failed to update appointment status.');
+      throw new Error(err.message || 'Failed to update appointment status.');
     }
   };
 
@@ -520,18 +532,7 @@ function SalonAppContent() {
   };
 
   const handleRedeemReward = async (reward: LoyaltyReward) => {
-    if (!userProfile) return;
-    const pts = (userProfile.loyaltyPoints || 0) - reward.pointsRequired;
-    if (pts < 0) {
-      alert('Not enough loyalty points.');
-      return;
-    }
-    try {
-      await updateOwnProfile({ loyaltyPoints: pts });
-      alert(`Redeemed ${reward.title}!`);
-    } catch (err: any) {
-      alert(err.message || 'Failed to redeem reward.');
-    }
+    return redeemLoyaltyReward(reward.id);
   };
 
   const unreadCount = notifications.filter(
@@ -702,6 +703,8 @@ function SalonAppContent() {
             {currentView === 'loyalty' && (
               <LoyaltyGiftCards
                 loyaltyPoints={currentUserProfile.loyaltyPoints || 0}
+                loyaltyTier={currentUserProfile.loyaltyTier || 'Gold'}
+                lifetimePoints={currentUserProfile.loyaltyLifetimePoints ?? currentUserProfile.loyaltyPoints ?? 0}
                 rewards={loyaltyRewards}
                 giftCards={giftCards}
                 onRedeemReward={handleRedeemReward}

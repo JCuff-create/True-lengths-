@@ -63,10 +63,9 @@ type Visit = { customerId?: string; status?: string; date?: string; serviceName?
 export function campaignRecipients(customers: Customer[], visits: Visit[], salonId: string, segment: MarketingSegment, now = new Date()): string[] {
   const cutoff = now.getTime() - 56 * 24 * 60 * 60 * 1000;
   return customers.filter((customer) => {
-    if (customer.role !== 'customer' || (customer.status && customer.status !== 'active') ||
-      (customer.salonId || 'truelengths-main') !== salonId) return false;
+    if (customer.role !== 'customer' || customer.status !== 'active' || customer.salonId !== salonId) return false;
     const completed = visits.filter((visit) => visit.customerId === customer.id && visit.status === 'completed' &&
-      (visit.salonId || 'truelengths-main') === salonId && typeof visit.date === 'string' &&
+      visit.salonId === salonId && typeof visit.date === 'string' &&
       Number.isFinite(Date.parse(visit.date)) && Date.parse(visit.date) <= now.getTime());
     switch (segment) {
       case 'All Customers': return true;

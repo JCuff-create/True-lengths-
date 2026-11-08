@@ -13,6 +13,7 @@ export interface UserProfile {
   phone?: string;
   hairType?: string;
   loyaltyPoints?: number;
+  loyaltyLifetimePoints?: number;
   loyaltyTier?: 'Gold' | 'Platinum' | 'Diamond';
   memberSince?: string;
   notes?: string;

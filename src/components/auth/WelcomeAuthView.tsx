@@ -183,7 +183,7 @@ export const WelcomeAuthView: React.FC = () => {
               <span>Sign in with your email and password to access your appointments & rewards.</span>
             )}
             {mode === 'register_customer' && (
-              <span>Create your customer account. (Receives 100 bonus loyalty points!)</span>
+              <span>Create your customer account to book appointments and earn loyalty points on completed services.</span>
             )}
             {mode === 'staff_login' && (
               <span>

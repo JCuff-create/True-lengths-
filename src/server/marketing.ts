@@ -7,6 +7,7 @@ import { assistantFailure } from './assistant';
 import { AiAccessError, withAiDeadline, AI_MAX_SYSTEM_BYTES, AI_MAX_OUTPUT_TOKENS, type AiAccess } from './aiAccess';
 
 type OwnerOptions = { db: Firestore; verifyToken: (token: string) => Promise<{ uid: string }> };
+class CampaignAccessError extends Error {}
 async function marketingOwner(req: Request, res: Response, options: OwnerOptions) {
   const token = req.header('authorization')?.match(/^Bearer (\S+)$/)?.[1];
   if (!token) { res.status(401).json({ error: 'Sign in as the salon owner to use Marketing.' }); return null; }
@@ -14,10 +15,10 @@ async function marketingOwner(req: Request, res: Response, options: OwnerOptions
   try { ({ uid } = await options.verifyToken(token)); }
   catch { res.status(401).json({ error: 'Your session expired. Sign in again.' }); return null; }
   const profile = (await options.db.doc(`users/${uid}`).get()).data();
-  if (profile?.role !== 'owner' || profile.status !== 'active') {
+  if (profile?.role !== 'owner' || profile.status !== 'active' || typeof profile.salonId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(profile.salonId)) {
     res.status(403).json({ error: 'Only an active salon owner can use Marketing.' }); return null;
   }
-  return { uid, salonId: profile.salonId || 'truelengths-main' };
+  return { uid, salonId: profile.salonId };
 }
 
 export function createMarketingCopyHandler(options: {
@@ -84,9 +85,9 @@ export function createMarketingHandler(options: {
         if (previous.digest !== digest) { res.status(409).json({ error: 'This campaign was already sent with different content. Start a new campaign.' }); return; }
         res.json({ delivered: previous.delivered, channel: 'in-app', replayed: true }); return;
       }
-      const customers = await options.db.collection('users').where('role', '==', 'customer').get();
+      const customers = await options.db.collection('users').where('salonId', '==', salonId).where('role', '==', 'customer').where('status', '==', 'active').get();
       const needsVisits = !['All Customers', 'VIP Gold Members'].includes(segment);
-      const visits = needsVisits ? await options.db.collection('appointments').where('status', '==', 'completed').get() : null;
+      const visits = needsVisits ? await options.db.collection('appointments').where('salonId', '==', salonId).where('status', '==', 'completed').get() : null;
       const recipients = campaignRecipients(customers.docs.map((doc) => ({ ...doc.data(), id: doc.id })),
         visits?.docs.map((doc) => doc.data()) || [], salonId, segment as MarketingSegment);
       if (recipients.length > 450) {
@@ -95,7 +96,14 @@ export function createMarketingHandler(options: {
       if (options.preview) { res.json({ delivered: recipients.length, channel: 'in-app', replayed: false }); return; }
       if (!recipients.length) { res.status(409).json({ error: 'No eligible customers match this segment. Nothing was sent.' }); return; }
       const receipt = await options.db.runTransaction(async (transaction) => {
-        const existing = (await transaction.get(campaignRef)).data();
+        const [actorSnapshot, receiptSnapshot, ...recipientSnapshots] = await transaction.getAll(
+          options.db.doc(`users/${uid}`), campaignRef, ...recipients.map((recipient) => options.db.doc(`users/${recipient}`)));
+        const actor = actorSnapshot.data();
+        if (actor?.role !== 'owner' || actor.status !== 'active' || actor.salonId !== salonId ||
+            recipientSnapshots.some((snapshot) => snapshot.data()?.salonId !== salonId || snapshot.data()?.role !== 'customer' || snapshot.data()?.status !== 'active')) {
+          throw new CampaignAccessError('Sender or recipient membership changed; preview again.');
+        }
+        const existing = receiptSnapshot.data();
         if (existing) {
           if (existing.digest !== digest) return null;
           return { delivered: existing.delivered, channel: 'in-app', replayed: true };
@@ -111,7 +119,8 @@ export function createMarketingHandler(options: {
       });
       if (!receipt) { res.status(409).json({ error: 'This campaign was already sent with different content. Start a new campaign.' }); return; }
       res.json(receipt);
-    } catch {
+    } catch (error) {
+      if (error instanceof CampaignAccessError) { res.status(403).json({ error: error.message }); return; }
       console.error('Marketing delivery failed');
       res.status(500).json({ error: 'Campaign delivery was not confirmed. Retry the same campaign to avoid duplicates.' });
     }

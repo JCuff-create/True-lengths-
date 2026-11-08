@@ -13,7 +13,7 @@ interface StylistScheduleProps {
   appointments: Appointment[];
   formulas: HairFormula[];
   onOpenFormula: (clientId: string, clientName: string) => void;
-  onUpdateStatus: (appointmentId: string, status: 'upcoming' | 'in_progress' | 'completed') => void;
+  onUpdateStatus: (appointmentId: string, status: 'upcoming' | 'in_progress' | 'completed') => Promise<void>;
   onUpdateStylist?: (updatedStylist: Stylist) => void | Promise<void>;
 }
 
@@ -33,6 +33,15 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
   onUpdateStylist,
 }) => {
   const [currentStylist, setCurrentStylist] = useState<Stylist>(stylist);
+  const [statusPending, setStatusPending] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const updateServiceStatus = async (appointment: Appointment) => {
+    if (statusPending) return;
+    setStatusPending(appointment.id); setStatusError(null);
+    try { await onUpdateStatus(appointment.id, appointment.status === 'upcoming' ? 'in_progress' : 'completed'); }
+    catch (error) { setStatusError(error instanceof Error ? error.message : 'Service update was not confirmed. Please retry.'); }
+    finally { setStatusPending(null); }
+  };
   const [isEditingProfile, setIsEditingProfile] = useState<boolean>(false);
   const [isEditingHours, setIsEditingHours] = useState<boolean>(false);
   const [editAvailability, setEditAvailability] = useState<WeeklyAvailability>(
@@ -771,14 +780,11 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
                     <span>Hair Formula</span>
                   </button>
 
-                  {apt.status !== 'completed' && (
+                  {statusError && <p role="alert" className="text-xs text-red-700">{statusError}</p>}
+                  {['upcoming', 'in_progress'].includes(apt.status) && (
                     <button
-                      onClick={() =>
-                        onUpdateStatus(
-                          apt.id,
-                          apt.status === 'upcoming' ? 'in_progress' : 'completed'
-                        )
-                      }
+                      disabled={statusPending !== null}
+                      onClick={() => void updateServiceStatus(apt)}
                       className="flex-1 sm:flex-none text-xs font-bold text-[#FAF8F5] bg-[#8B5E34] hover:bg-[#7A5A3A] px-4 py-2 rounded-xl transition-all flex items-center justify-center gap-1 shadow-xs cursor-pointer"
                     >
                       {apt.status === 'upcoming' ? (

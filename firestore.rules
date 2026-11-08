@@ -47,10 +47,40 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function selfRoleStatusSalonLocked() {
-      return request.resource.data.role == resource.data.role
-        && request.resource.data.status == resource.data.status
-        && request.resource.data.salonId == resource.data.salonId;
+    // Membership must be explicit; missing legacy membership needs review.
+    function inMemberSalon(data) {
+      return hasUserDoc() && userDoc().salonId is string
+        && userDoc().salonId.size() > 0 && data.salonId == userDoc().salonId;
+    }
+
+    function validPersonalFields(data) {
+      return data.get('name', '') is string && data.get('name', '').size() > 0 && data.name.size() <= 120
+        && data.get('phone', '') is string && data.get('phone', '').size() <= 40
+        && data.get('avatar', '') is string && data.get('avatar', '').size() <= 2048
+        && (data.get('avatar', '') == '' || data.avatar.matches('https?://[^\\s]+'))
+        && data.get('hairType', '') is string && data.get('hairType', '').size() <= 100
+        && data.get('notes', '') is string && data.get('notes', '').size() <= 2000;
+    }
+
+    function safePersonalUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['name', 'phone', 'avatar', 'hairType', 'notes', 'updatedAt'])
+        && validPersonalFields(request.resource.data)
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['updatedAt'])
+          || request.resource.data.updatedAt == request.time);
+    }
+
+    function safeInitialProfile(userId) {
+      let data = request.resource.data;
+      return data.keys().hasOnly(['id', 'uid', 'name', 'email', 'phone', 'avatar', 'hairType', 'notes',
+          'role', 'status', 'salonId', 'loyaltyPoints', 'loyaltyTier', 'memberSince', 'inviteCode', 'createdAt', 'updatedAt'])
+        && data.uid == request.auth.uid && data.get('id', userId) == userId
+        && data.email == request.auth.token.email
+        && data.get('loyaltyPoints', 0) == 0 && data.get('loyaltyTier', 'Gold') == 'Gold'
+        && (!('createdAt' in data) || data.createdAt == request.time)
+        && (!('updatedAt' in data) || data.updatedAt == request.time)
+        && data.get('memberSince', '') is string && data.get('memberSince', '').size() <= 40
+        && validPersonalFields(data);
     }
 
     function validConsumedStaffInvite() {
@@ -83,13 +113,19 @@ service cloud.firestore {
 
     // Customers may only cancel (or leave status unchanged) — never reassign staff fields.
     function customerAppointmentUpdateSafe() {
-      return request.resource.data.customerId == resource.data.customerId
-        && request.resource.data.stylistId == resource.data.stylistId
-        && request.resource.data.serviceId == resource.data.serviceId
-        && request.resource.data.price == resource.data.price
-        && request.resource.data.date == resource.data.date
-        && request.resource.data.time == resource.data.time
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && resource.data.status == 'upcoming'
         && request.resource.data.status in ['upcoming', 'canceled'];
+    }
+
+    function validCustomerBooking() {
+      let data = request.resource.data;
+      let catalogService = get(/databases/$(database)/documents/services/$(data.serviceId)).data;
+      return data.customerId == request.auth.uid && data.status == 'upcoming'
+        && data.get('salonId', 'truelengths-main') == userDoc().get('salonId', 'truelengths-main')
+        && catalogService.get('salonId', 'truelengths-main') == userDoc().get('salonId', 'truelengths-main')
+        && data.price is number && data.price >= 0 && data.price == catalogService.price
+        && !data.keys().hasAny(['loyaltyAwardId', 'loyaltyPointsAwarded', 'completedAt']);
     }
 
     // ------------------------------------------------------------------
@@ -101,25 +137,30 @@ service cloud.firestore {
     // bootstrap may create or promote to owner via the client SDK.
     // ------------------------------------------------------------------
     match /users/{userId} {
-      allow read: if isActiveOwner()
+      allow read: if (isActiveOwner() && inMemberSalon(resource.data))
         || isSelf(userId)
         || (isActiveStylist()
+            && inMemberSalon(resource.data)
             && resource.data.role in ['customer', 'stylist']);
 
-      allow create: if isSelf(userId) && (
+      allow create: if isSelf(userId) && safeInitialProfile(userId) && (
         (request.resource.data.role == 'customer'
           && request.resource.data.status == 'active'
-          && request.resource.data.uid == request.auth.uid)
+          && request.resource.data.salonId == 'truelengths-main'
+          && !('inviteCode' in request.resource.data))
         || (request.resource.data.role == 'stylist'
           && request.resource.data.status == 'pending'
           && request.resource.data.uid == request.auth.uid
           && validConsumedStaffInvite())
       );
 
-      allow update: if isActiveOwner()
-        || (isSelf(userId) && selfRoleStatusSalonLocked());
+      allow update: if (isActiveOwner()
+          && inMemberSalon(resource.data) && inMemberSalon(request.resource.data)
+          && !request.resource.data.diff(resource.data).affectedKeys()
+            .hasAny(['loyaltyPoints', 'loyaltyTier', 'loyaltyLifetimePoints', 'uid', 'id', 'email', 'salonId']))
+        || (isSelf(userId) && safePersonalUpdate());
 
-      allow delete: if isActiveOwner();
+      allow delete: if isActiveOwner() && inMemberSalon(resource.data);
     }
 
     // ------------------------------------------------------------------
@@ -148,7 +189,10 @@ service cloud.firestore {
 
     match /loyaltyRewards/{id} {
       allow read: if true;
-      allow write: if isActiveOwner();
+      allow create: if isActiveOwner() && inMemberSalon(request.resource.data);
+      allow update: if isActiveOwner() && inMemberSalon(resource.data)
+        && inMemberSalon(request.resource.data);
+      allow delete: if isActiveOwner() && inMemberSalon(resource.data);
     }
 
     match /salons/{salonId} {
@@ -164,16 +208,34 @@ service cloud.firestore {
         || isActiveStylist()
         || (isSignedIn() && resource.data.customerId == request.auth.uid);
 
-      allow create: if isStaffOrOwner()
-        || (isActiveCustomer()
-            && request.resource.data.customerId == request.auth.uid);
+      allow create: if (isStaffOrOwner()
+          && request.resource.data.status == 'upcoming'
+          && request.resource.data.get('salonId', 'truelengths-main') == userDoc().get('salonId', 'truelengths-main')
+          && (isActiveOwner() || request.resource.data.stylistId == request.auth.uid)
+          && !request.resource.data.keys().hasAny(['loyaltyAwardId', 'loyaltyPointsAwarded', 'completedAt']))
+        || (isActiveCustomer() && validCustomerBooking());
 
-      allow update: if isStaffOrOwner()
+      allow update: if (isActiveOwner()
+          && resource.data.get('salonId', 'truelengths-main') == userDoc().get('salonId', 'truelengths-main')
+          && request.resource.data.get('salonId', 'truelengths-main') == userDoc().get('salonId', 'truelengths-main')
+          && !request.resource.data.diff(resource.data).affectedKeys()
+            .hasAny(['status', 'loyaltyAwardId', 'loyaltyPointsAwarded', 'completedAt']))
+        || (isActiveStylist() && resource.data.stylistId == request.auth.uid
+          && resource.data.get('salonId', 'truelengths-main') == userDoc().get('salonId', 'truelengths-main')
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['notes', 'formulaId', 'reminderSent', 'updatedAt']))
         || (isActiveCustomer()
             && resource.data.customerId == request.auth.uid
             && customerAppointmentUpdateSafe());
 
       allow delete: if isActiveOwner();
+    }
+
+    // Immutable financial/loyalty receipts: only trusted server operations write them.
+    match /loyaltyTransactions/{id} {
+      allow read: if (isActiveOwner()
+          && inMemberSalon(resource.data))
+        || (isSignedIn() && resource.data.customerUid == request.auth.uid);
+      allow write: if false;
     }
 
     // ------------------------------------------------------------------
@@ -243,17 +305,9 @@ service cloud.firestore {
     }
 
     match /notifications/{id} {
-      allow read: if isActiveOwner()
-        || (hasUserDoc()
-            && (resource.data.targetRole == 'all'
-                || resource.data.targetRole == userDoc().role));
-
-      allow create: if isSignedIn();
-
-      allow update, delete: if isActiveOwner()
-        || (hasUserDoc()
-            && (resource.data.targetRole == 'all'
-                || resource.data.targetRole == userDoc().role));
+      // Legacy shared messages cannot safely identify individual recipients.
+      // New messages are delivered only to private server-created inboxes.
+      allow read, write: if false;
     }
 
     // ------------------------------------------------------------------

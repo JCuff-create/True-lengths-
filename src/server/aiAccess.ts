@@ -57,7 +57,9 @@ export function createAiAccess(options: {
       !(data.status === 'active' || (data.role === 'customer' && data.status === undefined))) {
       throw new AiAccessError(403, 'AI_ACCESS_DENIED', 'Your account does not have access to the AI service.');
     }
-    const salonId = data.salonId === undefined ? 'truelengths-main' : data.salonId;
+    // Missing membership is ambiguous, even for legacy accounts. Never infer
+    // another salon's data or quota bucket from a default.
+    const salonId = data.salonId;
     if (typeof salonId !== 'string' || !salonId.trim() || salonId.length > 128 || salonId.includes('/')) {
       throw new AiAccessError(403, 'AI_ACCESS_DENIED', 'Your salon membership could not be verified.');
     }

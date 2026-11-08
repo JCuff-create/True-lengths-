@@ -24,6 +24,7 @@ import { auth, db } from '../lib/firebase';
 import { submitPasswordReset, type PasswordResetResult } from '../lib/passwordReset';
 import { StaffInvite, UserProfile, UserRole, UserStatus } from '../types';
 import { DEFAULT_SALON_ID, clearLegacyLocalDemoData } from '../lib/salonStore';
+import { personalProfilePatch } from '../lib/personalProfile';
 
 interface AuthContextType {
   firebaseUser: User | null;
@@ -71,13 +72,14 @@ function mapUserDoc(uid: string, email: string, data: Record<string, unknown>): 
     email: (data.email as string) || email,
     role: (data.role as UserRole) || 'customer',
     status: (data.status as UserStatus) || 'active',
-    salonId: (data.salonId as string) || DEFAULT_SALON_ID,
+    salonId: typeof data.salonId === 'string' && data.salonId ? data.salonId : undefined,
     avatar:
       (data.avatar as string) ||
       'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=300&q=80',
     phone: (data.phone as string) || '',
     hairType: (data.hairType as string) || '',
     loyaltyPoints: (data.loyaltyPoints as number) ?? (data.role === 'customer' ? 0 : undefined),
+    loyaltyLifetimePoints: data.loyaltyLifetimePoints as number | undefined,
     loyaltyTier: (data.loyaltyTier as UserProfile['loyaltyTier']) || undefined,
     memberSince: (data.memberSince as string) || '',
     notes: (data.notes as string) || '',
@@ -152,10 +154,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     // Owners: full directory. Active stylists: customers + stylists only (rules deny owner profiles).
+    if (!userProfile.salonId) { setAllProfiles([]); setPendingStaffList([]); return; }
+    const membership = where('salonId', '==', userProfile.salonId);
     const usersQuery =
       userProfile.role === 'owner'
-        ? collection(db, 'users')
-        : query(collection(db, 'users'), where('role', 'in', ['customer', 'stylist']));
+        ? query(collection(db, 'users'), membership)
+        : query(collection(db, 'users'), membership, where('role', 'in', ['customer', 'stylist']));
 
     const unsub = onSnapshot(
       usersQuery,
@@ -181,7 +185,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     );
     return () => unsub();
-  }, [userProfile?.role, userProfile?.uid, userProfile?.status]);
+  }, [userProfile?.role, userProfile?.uid, userProfile?.status, userProfile?.salonId]);
 
   useEffect(() => {
     if (!userProfile || userProfile.role !== 'owner' || userProfile.status !== 'active') {
@@ -245,7 +249,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         id: uid,
         uid,
         name: data.name,
-        email: data.email,
+        email: userCred.user.email || data.email.trim(),
         phone: data.phone || '',
         role: 'customer',
         status: 'active',
@@ -376,37 +380,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const updateOwnProfile = async (incoming: Partial<UserProfile>): Promise<UserProfile> => {
     if (!userProfile || !firebaseUser) throw new Error('Not authenticated.');
-    const next: UserProfile = {
-      ...userProfile,
-      name: incoming.name !== undefined ? String(incoming.name) : userProfile.name,
-      phone: incoming.phone !== undefined ? String(incoming.phone) : userProfile.phone,
-      avatar: incoming.avatar !== undefined ? String(incoming.avatar) : userProfile.avatar,
-      hairType: incoming.hairType !== undefined ? String(incoming.hairType) : userProfile.hairType,
-      notes: incoming.notes !== undefined ? String(incoming.notes) : userProfile.notes,
-      email: incoming.email !== undefined ? String(incoming.email) : userProfile.email,
-      loyaltyPoints:
-        incoming.loyaltyPoints !== undefined ? incoming.loyaltyPoints : userProfile.loyaltyPoints,
-      loyaltyTier: incoming.loyaltyTier !== undefined ? incoming.loyaltyTier : userProfile.loyaltyTier,
-      // Locked admin fields
-      role: userProfile.role,
-      status: userProfile.status,
-      salonId: userProfile.salonId,
-      uid: userProfile.uid,
-      id: userProfile.id,
-    };
+    const patch = personalProfilePatch(incoming);
     await updateDoc(doc(db, 'users', firebaseUser.uid), {
-      name: next.name,
-      phone: next.phone || '',
-      avatar: next.avatar || '',
-      hairType: next.hairType || '',
-      notes: next.notes || '',
-      email: next.email,
-      loyaltyPoints: next.loyaltyPoints ?? null,
-      loyaltyTier: next.loyaltyTier ?? null,
+      ...patch,
       updatedAt: serverTimestamp(),
     });
-    setUserProfile(next);
-    return next;
+    setUserProfile((current) => current ? { ...current, ...patch } : current);
+    return { ...userProfile, ...patch };
   };
 
   const approveStaffAccount = async (staffUid: string) => {

@@ -7,6 +7,8 @@
 import { runInventoryChecks } from './inventory.persistence.mjs';
 import { runMarketingChecks } from './marketing.persistence.mjs';
 import { runAiSecurityChecks } from './aiSecurity.persistence.mjs';
+import { runLoyaltyChecks } from './loyalty.persistence.mjs';
+import { runNotificationChecks } from './notifications.persistence.mjs';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import {
@@ -581,6 +583,8 @@ async function main() {
   await runInventoryChecks(testEnv, check);
   await runMarketingChecks(testEnv, check);
   await runAiSecurityChecks(testEnv, check);
+  await runLoyaltyChecks(testEnv, check);
+  await runNotificationChecks(testEnv, check);
 
   console.log(`\n${passed} passed, ${failed} failed`);
   await testEnv.cleanup();

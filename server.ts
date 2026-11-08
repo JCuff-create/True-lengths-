@@ -13,6 +13,8 @@ import firebaseConfigJson from './firebase-applet-config.json';
 import { canUploadAvatar } from './src/server/avatarAuthorization';
 import { createMarketingHandler, createMarketingCopyHandler } from './src/server/marketing';
 import { createAiAccess, aiLimits } from './src/server/aiAccess';
+import { createLoyaltyHandler } from './src/server/loyalty';
+import { createNotificationHandler } from './src/server/notifications';
 
 // Runtime-injected values take precedence; Cursor/local development can use either file.
 loadEnv({ path: ['.env.local', '.env'], quiet: true });
@@ -38,6 +40,11 @@ const adminDb = firebaseConfigJson.firestoreDatabaseId
   ? getAdminFirestore(adminApp, firebaseConfigJson.firestoreDatabaseId)
   : getAdminFirestore(adminApp);
 const adminBucket = getAdminStorage(adminApp).bucket(firebaseConfigJson.storageBucket);
+
+const loyaltyOptions = { db: adminDb, verifyToken: (token: string) => adminAuth.verifyIdToken(token, true) };
+app.post('/api/notifications/send', createNotificationHandler(loyaltyOptions));
+app.post('/api/loyalty/redeem', createLoyaltyHandler({ ...loyaltyOptions, operation: 'redeem' }));
+app.post('/api/loyalty/appointments/:appointmentId/status', createLoyaltyHandler({ ...loyaltyOptions, operation: 'status' }));
 
 for (const action of ['preview', 'send'] as const) {
   app.post(`/api/marketing/${action}`, createMarketingHandler({
