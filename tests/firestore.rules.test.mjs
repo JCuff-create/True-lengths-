@@ -11,6 +11,7 @@ import { runLoyaltyChecks } from './loyalty.persistence.mjs';
 import { runNotificationChecks } from './notifications.persistence.mjs';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
+import assert from 'node:assert/strict';
 import {
   assertFails,
   assertSucceeds,
@@ -27,8 +28,16 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 
-const PROJECT_ID = 'massive-ridge-298sv';
+const PROJECT_ID = 'demo-truelengths-rules';
 const RULES_PATH = resolve(process.cwd(), 'firestore.rules');
+
+// This suite creates Admin SDK clients in its persistence checks. Refuse to
+// start unless Firebase CLI has pointed those clients at a local emulator.
+assert.match(
+  process.env.FIRESTORE_EMULATOR_HOST || '',
+  /^(127\.0\.0\.1|localhost):\d+$/,
+  'Firestore rules tests require a loopback Firestore emulator; refusing to run otherwise.'
+);
 
 let testEnv;
 
