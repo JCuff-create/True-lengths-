@@ -11,7 +11,7 @@ interface LoyaltyGiftCardsProps {
   rewards: LoyaltyReward[];
   giftCards: GiftCard[];
   onRedeemReward: (reward: LoyaltyReward) => Promise<RedemptionReceipt>;
-  onBuyGiftCard: (amount: number, recipientName: string) => void;
+  onBuyGiftCard: (amount: number, recipientName: string) => Promise<void> | void;
 }
 
 export const LoyaltyGiftCards: React.FC<LoyaltyGiftCardsProps> = ({
@@ -41,15 +41,19 @@ export const LoyaltyGiftCards: React.FC<LoyaltyGiftCardsProps> = ({
     finally { setRedeeming(null); }
   };
 
-  const handleBuy = (e: React.FormEvent) => {
+  const handleBuy = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!recipient.trim()) return;
-    onBuyGiftCard(gcAmount, recipient);
-    setIsPurchased(true);
-    setTimeout(() => {
+    try {
+      await onBuyGiftCard(gcAmount, recipient);
+      setIsPurchased(true);
+      setTimeout(() => {
+        setIsPurchased(false);
+        setRecipient('');
+      }, 2000);
+    } catch {
       setIsPurchased(false);
-      setRecipient('');
-    }, 2000);
+    }
   };
 
   return (

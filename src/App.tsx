@@ -10,7 +10,6 @@ import {
   HairFormula,
   GalleryItem,
   InventoryItem,
-  GiftCard,
   AppNotification,
   LoyaltyReward,
 } from './types';
@@ -408,7 +407,8 @@ function SalonAppContent() {
     if (!firebaseUser || userProfile?.role !== 'owner' || userProfile.status !== 'active') {
       throw new Error('Only an active owner can manage inventory.');
     }
-    return { uid: firebaseUser.uid, salonId: userProfile.salonId ?? 'truelengths-main' };
+    if (!userProfile.salonId) throw new Error('Salon membership is required.');
+    return { uid: firebaseUser.uid, salonId: userProfile.salonId };
   };
 
   const handleRestockItem = async (id: string, amount: number) => {
@@ -512,22 +512,32 @@ function SalonAppContent() {
   };
 
   const handleBuyGiftCard = async (amount: number, recipient: string) => {
-    const uid = currentUserProfile.uid || currentUserProfile.id;
-    const newGc: GiftCard = {
-      id: newId('gc'),
-      code: `TL-${Math.floor(1000 + Math.random() * 9000)}`,
-      initialBalance: amount,
-      currentBalance: amount,
-      recipientName: recipient,
-      recipientEmail: '',
-      senderName: currentUserProfile.name,
-      purchaseDate: new Date().toISOString().split('T')[0],
-      createdByUid: uid,
-    };
+    if (!firebaseUser) {
+      alert('Sign in to purchase a gift card.');
+      return;
+    }
     try {
-      await save('giftCards', newGc.id, { ...newGc });
+      const token = await firebaseUser.getIdToken();
+      const checkoutResponse = await fetch('/api/gift-cards/checkout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount, recipientName: recipient, currency: 'USD' }),
+      });
+      const checkout = await checkoutResponse.json().catch(() => ({}));
+      if (!checkoutResponse.ok) throw new Error(checkout.error || 'Gift card checkout failed.');
+      if (!checkout.emulatorPayAvailable) {
+        throw new Error('Gift cards are issued only after verified payment. A payment processor is not configured.');
+      }
+      const payResponse = await fetch('/api/gift-cards/emulator-pay', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ checkoutId: checkout.checkoutId }),
+      });
+      const paid = await payResponse.json().catch(() => ({}));
+      if (!payResponse.ok) throw new Error(paid.error || 'Gift card payment was not confirmed.');
     } catch (err: any) {
-      alert(err.message || 'Failed to save gift card.');
+      alert(err.message || 'Failed to purchase gift card.');
+      throw err;
     }
   };
 

@@ -36,6 +36,8 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
     reactivateStylistAccount,
     permanentlyRemoveStylist,
     createStaffInvite,
+    createSalonBookingLink,
+    createCustomerInvite,
     revokeStaffInvite
   } = useAuth();
 
@@ -47,6 +49,9 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
   const [createdInviteCode, setCreatedInviteCode] = useState<string | null>(null);
   const [isCreatingInvite, setIsCreatingInvite] = useState(false);
   const [staffActionUid, setStaffActionUid] = useState<string | null>(null);
+  const [bookingLink, setBookingLink] = useState<string | null>(null);
+  const [customerInviteEmail, setCustomerInviteEmail] = useState('');
+  const [customerInviteLink, setCustomerInviteLink] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
@@ -232,6 +237,70 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
                 <UserPlus className="w-4 h-4" /> Add Stylist
               </button>
             </div>
+          </div>
+
+          <div className="bg-white border border-[#B68A4C]/30 rounded-2xl p-4 space-y-3 shadow-xs">
+            <h3 className="font-serif font-bold text-[#2D2D2D]">Customer enrollment</h3>
+            <p className="text-[11px] text-gray-500">
+              New customers join this salon only through a booking link or invitation. Existing accounts keep their current membership.
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const created = await createSalonBookingLink();
+                    const url = new URL(window.location.href);
+                    url.search = '';
+                    url.hash = '';
+                    url.searchParams.set('salonLink', created.linkId);
+                    setBookingLink(url.toString());
+                    showToast('Salon booking link created.');
+                  } catch (err: any) {
+                    alert(err.message);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-[#8B5E34] text-white text-xs font-bold"
+              >
+                Create booking link
+              </button>
+            </div>
+            {bookingLink && (
+              <p className="text-[11px] break-all text-[#2D2D2D]">{bookingLink}</p>
+            )}
+            <form
+              className="flex flex-col sm:flex-row gap-2"
+              onSubmit={async (event) => {
+                event.preventDefault();
+                try {
+                  const created = await createCustomerInvite(customerInviteEmail);
+                  const url = new URL(window.location.href);
+                  url.search = '';
+                  url.hash = '';
+                  url.searchParams.set('salonLink', created.linkId);
+                  setCustomerInviteLink(url.toString());
+                  setCustomerInviteEmail('');
+                  showToast('Customer invitation created.');
+                } catch (err: any) {
+                  alert(err.message);
+                }
+              }}
+            >
+              <input
+                type="email"
+                required
+                value={customerInviteEmail}
+                onChange={(event) => setCustomerInviteEmail(event.target.value)}
+                placeholder="customer@example.com"
+                className="flex-1 px-3 py-2 bg-white border border-[#B68A4C]/30 rounded-xl text-xs"
+              />
+              <button type="submit" className="px-4 py-2 rounded-xl bg-[#2D2D2D] text-[#B68A4C] text-xs font-bold">
+                Invite customer
+              </button>
+            </form>
+            {customerInviteLink && (
+              <p className="text-[11px] break-all text-[#2D2D2D]">{customerInviteLink}</p>
+            )}
           </div>
 
           {showInviteForm && (

@@ -1,4 +1,4 @@
-import { collection, onSnapshot, where } from 'firebase/firestore';
+import { collection, onSnapshot } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { useEffect, useState, useCallback } from 'react';
 import {
@@ -24,9 +24,12 @@ import {
   newId,
   appointmentConstraintsForRole,
   giftCardConstraintsForRole,
+  salonEqualityConstraints,
+  explicitSalonId,
 } from '../lib/salonStore';
 import { buildBookableStylistDirectory } from '../lib/stylistDirectory';
 import { inventoryVisibleToRole } from '../lib/inventoryRestock';
+import { toPublicStylist } from '../lib/publicStylist';
 
 export type SalonActor = {
   uid: string;
@@ -78,13 +81,31 @@ export function useSalonStore(actor: SalonActor | null) {
     const isStaff =
       (actor.role === 'owner' && actor.status === 'active') ||
       (actor.role === 'stylist' && actor.status === 'active');
-    const canLoadOps = actor.status === 'active' || actor.role === 'customer';
+    const salonId = explicitSalonId(actor.salonId);
+    const canLoadOps = actor.status === 'active' && Boolean(salonId);
     setDataLoading(true);
-    if (!canLoadOps) {
+    if (!canLoadOps || !salonId) {
+      setServices([]);
+      setStylists([]);
+      setAppointments([]);
+      setGallery([]);
+      setInventory([]);
+      setFormulas([]);
+      setLoyaltyRewards([]);
+      setGiftCards([]);
+      setNotifications([]);
+      setWriteError('Salon membership is required before salon data can load.');
       setDataLoading(false);
       return;
     }
+    const salonScope = salonEqualityConstraints(salonId);
     let pending = isStaff ? 9 : 7;
+    let stylistsReady = false;
+    const finishStylists = () => {
+      if (stylistsReady) return;
+      stylistsReady = true;
+      done();
+    };
     let inboxNotifications: AppNotification[] = [];
     setNotifications([]);
     const publishNotifications = () => setNotifications(
@@ -99,14 +120,22 @@ export function useSalonStore(actor: SalonActor | null) {
       subscribeSalonCollection<Service>(SALON_COLLECTIONS.services, (items) => {
         setServices(items);
         done();
-      }),
-      subscribeSalonCollection<Stylist>(SALON_COLLECTIONS.stylists, (items) => {
+      }, undefined, salonScope),
+      subscribeSalonCollection<Stylist>(isStaff ? SALON_COLLECTIONS.stylists : SALON_COLLECTIONS.publicStylists, (items) => {
         // Legacy stylist records without this field remain active. Deactivated
         // records stay in Firestore for possible restoration but never appear
         // in customer booking or operational selectors.
+        if (!isStaff && items.length === 0) {
+          fetch(`/api/public/stylists?salonId=${encodeURIComponent(salonId)}`)
+            .then((response) => response.ok ? response.json() : { stylists: [] })
+            .then((payload) => setStylists(buildBookableStylistDirectory(Array.isArray(payload.stylists) ? payload.stylists : [])))
+            .catch(() => setStylists([]))
+            .finally(finishStylists);
+          return;
+        }
         setStylists(buildBookableStylistDirectory(items));
-        done();
-      }),
+        finishStylists();
+      }, undefined, salonScope),
       subscribeSalonCollection<Appointment>(
         SALON_COLLECTIONS.appointments,
         (items) => {
@@ -114,16 +143,16 @@ export function useSalonStore(actor: SalonActor | null) {
           done();
         },
         undefined,
-        appointmentConstraintsForRole(actor.role, actor.uid)
+        appointmentConstraintsForRole(actor.role, actor.uid, salonId)
       ),
       subscribeSalonCollection<GalleryItem>(SALON_COLLECTIONS.gallery, (items) => {
         setGallery(items);
         done();
-      }),
+      }, undefined, salonScope),
       subscribeSalonCollection<LoyaltyReward>(SALON_COLLECTIONS.loyaltyRewards, (items) => {
         setLoyaltyRewards(items);
         done();
-      }),
+      }, undefined, salonScope),
       subscribeSalonCollection<GiftCard>(
         SALON_COLLECTIONS.giftCards,
         (items) => {
@@ -131,7 +160,7 @@ export function useSalonStore(actor: SalonActor | null) {
           done();
         },
         undefined,
-        giftCardConstraintsForRole(actor.role, actor.uid)
+        giftCardConstraintsForRole(actor.role, actor.uid, salonId)
       ),
       onSnapshot(collection(db, 'users', actor.uid, 'notifications'), (snapshot) => {
         inboxNotifications = snapshot.docs.map((doc) => ({ ...doc.data(), id: doc.id, recipientUid: actor.uid } as AppNotification));
@@ -145,11 +174,11 @@ export function useSalonStore(actor: SalonActor | null) {
         subscribeSalonCollection<InventoryItem>(SALON_COLLECTIONS.inventory, (items) => {
           setInventory(inventoryVisibleToRole(items, actor.role));
           done();
-        }, undefined, [where('salonId', '==', actor.salonId ?? 'truelengths-main')]),
+        }, undefined, salonScope),
         subscribeSalonCollection<HairFormula>(SALON_COLLECTIONS.formulas, (items) => {
           setFormulas(items);
           done();
-        })
+        }, undefined, salonScope)
       );
     } else {
       setInventory([]);
@@ -168,14 +197,23 @@ export function useSalonStore(actor: SalonActor | null) {
     async (collectionName: keyof typeof SALON_COLLECTIONS, id: string, data: Record<string, unknown>) => {
       setWriteError(null);
       try {
-        await upsertSalonDoc(SALON_COLLECTIONS[collectionName], id, data);
+        const salonId = actor?.salonId || '';
+        await upsertSalonDoc(SALON_COLLECTIONS[collectionName], id, data, salonId);
+        if (collectionName === 'stylists') {
+          await upsertSalonDoc(
+            SALON_COLLECTIONS.publicStylists,
+            id,
+            toPublicStylist({ ...(data as Partial<Stylist>), id, salonId }),
+            salonId
+          );
+        }
       } catch (err: any) {
         const msg = err?.message || 'Failed to save to Firestore.';
         setWriteError(msg);
         throw new Error(msg);
       }
     },
-    []
+    [actor?.salonId]
   );
 
   const remove = useCallback(async (collectionName: keyof typeof SALON_COLLECTIONS, id: string) => {

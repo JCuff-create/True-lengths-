@@ -9,6 +9,7 @@ import { runMarketingChecks } from './marketing.persistence.mjs';
 import { runAiSecurityChecks } from './aiSecurity.persistence.mjs';
 import { runLoyaltyChecks } from './loyalty.persistence.mjs';
 import { runNotificationChecks } from './notifications.persistence.mjs';
+import { runCommercialSecurityChecks } from './commercialSecurity.persistence.mjs';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import assert from 'node:assert/strict';
@@ -23,8 +24,10 @@ import {
   doc,
   getDoc,
   getDocs,
+  query,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 
@@ -109,12 +112,26 @@ async function seed() {
       id: 'stylist1',
       name: 'Stylist',
       commissionRate: 0.5,
+      salonId: 'truelengths-main',
     });
     await setDoc(doc(db, 'stylists/removable1'), {
       id: 'removable1',
       name: 'Removable Stylist',
       commissionRate: 0.5,
       active: true,
+      salonId: 'truelengths-main',
+    });
+    await setDoc(doc(db, 'publicStylists/stylist1'), {
+      id: 'stylist1',
+      name: 'Stylist',
+      roleTitle: 'Stylist',
+      bio: '',
+      avatar: '',
+      rating: 5,
+      totalReviews: 0,
+      specialties: [],
+      active: true,
+      salonId: 'truelengths-main',
     });
     await setDoc(doc(db, 'loyaltyRewards/r1'), {
       id: 'r1',
@@ -226,8 +243,12 @@ async function main() {
   await check('unauth can read public gallery', async () => {
     await assertSucceeds(getDoc(doc(unauthDb(), 'gallery/g1')));
   });
-  await check('unauth can read public stylists directory', async () => {
-    await assertSucceeds(getDoc(doc(unauthDb(), 'stylists/stylist1')));
+  await check('unauth cannot read confidential stylist records', async () => {
+    await assertFails(getDoc(doc(unauthDb(), 'stylists/stylist1')));
+  });
+  await check('unauth can read public stylist cards without commission', async () => {
+    const snap = await assertSucceeds(getDoc(doc(unauthDb(), 'publicStylists/stylist1')));
+    assert.equal(snap.data()?.commissionRate, undefined);
   });
   await check('unauth can read loyalty rewards', async () => {
     await assertSucceeds(getDoc(doc(unauthDb(), 'loyaltyRewards/r1')));
@@ -302,6 +323,7 @@ async function main() {
         customerId: 'customer1',
         serviceId: 'svc1',
         stylistId: 'stylist1',
+        salonId: 'truelengths-main',
         status: 'upcoming',
         date: '2026-09-11',
         time: '11:00 AM',
@@ -316,6 +338,7 @@ async function main() {
         customerId: 'customer2',
         serviceId: 'svc1',
         stylistId: 'stylist1',
+        salonId: 'truelengths-main',
         status: 'upcoming',
         date: '2026-09-11',
         time: '12:00 PM',
@@ -467,6 +490,7 @@ async function main() {
         stylistName: 'Stylist',
         serviceName: 'Color',
         date: '2026-09-12',
+        salonId: 'truelengths-main',
       })
     );
   });
@@ -578,11 +602,159 @@ async function main() {
         inviteId: 'invB',
         role: 'stylist',
         status: 'pending',
+        salonId: 'truelengths-main',
       })
     );
   });
   await check('owner can delete appointment', async () => {
     await assertSucceeds(deleteDoc(doc(owner(), 'appointments/apt-new')));
+  });
+  await check('owner cannot promote a member to owner', async () => {
+    await assertFails(updateDoc(doc(owner(), 'users/customer1'), { role: 'owner' }));
+  });
+  await check('private salon records cannot be read or listed across salons', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await setDoc(doc(db, 'users/otherOwner'), {
+        uid: 'otherOwner',
+        email: 'other-owner@example.com',
+        name: 'Other Owner',
+        role: 'owner',
+        status: 'active',
+        salonId: 'other-salon',
+      });
+      await setDoc(doc(db, 'users/disabled1'), {
+        uid: 'disabled1',
+        email: 'disabled@example.com',
+        name: 'Disabled Customer',
+        role: 'customer',
+        status: 'disabled',
+        salonId: 'truelengths-main',
+      });
+      await setDoc(doc(db, 'appointments/other-apt'), {
+        id: 'other-apt',
+        salonId: 'other-salon',
+        customerId: 'other-customer',
+        stylistId: 'other-stylist',
+        status: 'upcoming',
+        date: '2026-09-10',
+        price: 75,
+      });
+      await setDoc(doc(db, 'appointments/main-dated'), {
+        id: 'main-dated',
+        salonId: 'truelengths-main',
+        customerId: 'customer1',
+        stylistId: 'stylist1',
+        status: 'upcoming',
+        date: '2026-09-12',
+        price: 75,
+      });
+      await setDoc(doc(db, 'appointments/disabled-apt'), {
+        id: 'disabled-apt',
+        salonId: 'truelengths-main',
+        customerId: 'disabled1',
+        stylistId: 'stylist1',
+        status: 'upcoming',
+        date: '2026-09-12',
+        price: 75,
+      });
+      await setDoc(doc(db, 'formulas/other-formula'), {
+        id: 'other-formula',
+        salonId: 'other-salon',
+        clientId: 'other-customer',
+      });
+      await setDoc(doc(db, 'staffInvites/other-invite'), {
+        inviteId: 'other-invite',
+        email: 'other-invite@example.com',
+        salonId: 'other-salon',
+        role: 'stylist',
+        status: 'pending',
+      });
+      await setDoc(doc(db, 'giftCards/other-card'), {
+        id: 'other-card',
+        createdByUid: 'other-customer',
+        salonId: 'other-salon',
+        currentBalance: 50,
+        initialBalance: 50,
+        code: 'TL-OTHERCARD01',
+      });
+      await setDoc(doc(db, 'giftCards/main-card'), {
+        id: 'main-card',
+        createdByUid: 'customer1',
+        salonId: 'truelengths-main',
+        currentBalance: 50,
+        initialBalance: 50,
+        code: 'TL-MAINCARD001',
+      });
+      await setDoc(doc(db, 'services/other-svc'), {
+        id: 'other-svc',
+        salonId: 'other-salon',
+        name: 'Other Silk Press',
+        price: 90,
+      });
+    });
+    const main = owner();
+    const other = authedDb('otherOwner', 'other-owner@example.com');
+    const disabled = authedDb('disabled1', 'disabled@example.com');
+    await assertFails(getDoc(doc(main, 'appointments/other-apt')));
+    await assertFails(getDoc(doc(main, 'formulas/other-formula')));
+    await assertFails(getDoc(doc(main, 'staffInvites/other-invite')));
+    await assertFails(getDoc(doc(main, 'giftCards/other-card')));
+    await assertFails(updateDoc(doc(main, 'giftCards/other-card'), { currentBalance: 0 }));
+    await assertFails(getDocs(collection(main, 'appointments')));
+    await assertFails(getDocs(collection(main, 'staffInvites')));
+    await assertFails(getDocs(collection(main, 'giftCards')));
+    await assertFails(getDocs(collection(main, 'services')));
+    await assertFails(getDoc(doc(other, 'appointments/apt1')));
+    await assertFails(getDoc(doc(other, 'giftCards/main-card')));
+    await assertFails(getDoc(doc(disabled, 'appointments/disabled-apt')));
+    await assertFails(setDoc(doc(customer(), 'giftCards/forged-card'), {
+      createdByUid: 'customer1',
+      salonId: 'truelengths-main',
+      initialBalance: 10000,
+      currentBalance: 10000,
+      code: 'TL-FORGEDCARD01',
+    }));
+    await assertFails(setDoc(doc(customer(), 'giftCards/valid-card'), {
+      createdByUid: 'customer1',
+      salonId: 'truelengths-main',
+      initialBalance: 100,
+      currentBalance: 100,
+      code: 'TL-VALIDCARD001',
+    }));
+    await assertFails(getDoc(doc(customer(), 'stylists/stylist1')));
+    await assertSucceeds(getDoc(doc(customer(), 'publicStylists/stylist1')));
+    await assertFails(setDoc(doc(authedDb('customer-enroll', 'enroll@example.com'), 'users/customer-enroll'), {
+      uid: 'customer-enroll',
+      id: 'customer-enroll',
+      name: 'Enroll',
+      email: 'enroll@example.com',
+      role: 'customer',
+      status: 'active',
+      salonId: 'other-salon',
+    }));
+    await assertFails(updateDoc(doc(main, 'giftCards/main-card'), { currentBalance: 500 }));
+    await assertSucceeds(updateDoc(doc(main, 'giftCards/main-card'), { currentBalance: 25 }));
+    await assertFails(setDoc(doc(main, 'staffInvites/no-salon'), {
+      inviteId: 'no-salon',
+      role: 'stylist',
+      status: 'pending',
+    }));
+    await assertFails(updateDoc(doc(stylist(), 'stylists/stylist1'), { commissionRate: 0.9 }));
+    const listed = await assertSucceeds(getDocs(query(
+      collection(main, 'appointments'),
+      where('salonId', '==', 'truelengths-main')
+    )));
+    const ids = listed.docs.map((item) => item.id);
+    assert.equal(ids.includes('main-dated'), true);
+    assert.equal(ids.includes('other-apt'), false);
+    const cards = await assertSucceeds(getDocs(query(
+      collection(main, 'giftCards'),
+      where('salonId', '==', 'truelengths-main')
+    )));
+    const cardIds = cards.docs.map((item) => item.id);
+    assert.equal(cardIds.includes('main-card'), true);
+    assert.equal(cardIds.includes('other-card'), false);
   });
   await check('default unknown collection denied for owner and customer', async () => {
     await assertFails(getDoc(doc(owner(), 'secrets/x')));
@@ -594,6 +766,7 @@ async function main() {
   await runAiSecurityChecks(testEnv, check);
   await runLoyaltyChecks(testEnv, check);
   await runNotificationChecks(testEnv, check);
+  await runCommercialSecurityChecks(testEnv, check);
 
   console.log(`\n${passed} passed, ${failed} failed`);
   await testEnv.cleanup();

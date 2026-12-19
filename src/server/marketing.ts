@@ -85,9 +85,15 @@ export function createMarketingHandler(options: {
         if (previous.digest !== digest) { res.status(409).json({ error: 'This campaign was already sent with different content. Start a new campaign.' }); return; }
         res.json({ delivered: previous.delivered, channel: 'in-app', replayed: true }); return;
       }
-      const customers = await options.db.collection('users').where('salonId', '==', salonId).where('role', '==', 'customer').where('status', '==', 'active').get();
+      const customers = await options.db.collection('users').where('salonId', '==', salonId).where('role', '==', 'customer').where('status', '==', 'active').limit(2001).get();
+      if (customers.size > 2000) {
+        res.status(400).json({ error: 'This salon has more active customers than Marketing can scan in one request. Nothing was sent.' }); return;
+      }
       const needsVisits = !['All Customers', 'VIP Gold Members'].includes(segment);
-      const visits = needsVisits ? await options.db.collection('appointments').where('salonId', '==', salonId).where('status', '==', 'completed').get() : null;
+      const visits = needsVisits ? await options.db.collection('appointments').where('salonId', '==', salonId).where('status', '==', 'completed').limit(5001).get() : null;
+      if (visits && visits.size > 5000) {
+        res.status(400).json({ error: 'This salon has more completed visits than Marketing can scan in one request. Nothing was sent.' }); return;
+      }
       const recipients = campaignRecipients(customers.docs.map((doc) => ({ ...doc.data(), id: doc.id })),
         visits?.docs.map((doc) => doc.data()) || [], salonId, segment as MarketingSegment);
       if (recipients.length > 450) {

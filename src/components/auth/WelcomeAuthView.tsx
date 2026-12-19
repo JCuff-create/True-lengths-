@@ -34,6 +34,8 @@ export const WelcomeAuthView: React.FC = () => {
   const [phone, setPhone] = useState('');
   const [hairType, setHairType] = useState('4C - High Density Coily');
   const [inviteCode, setInviteCode] = useState('');
+  const [enrollmentCode, setEnrollmentCode] = useState('');
+  const [enrollmentSalon, setEnrollmentSalon] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
@@ -41,11 +43,22 @@ export const WelcomeAuthView: React.FC = () => {
   const showForgotPassword = mode === 'signin' || (mode === 'staff_login' && staffAction === 'login');
 
   useEffect(() => {
-    const code = new URLSearchParams(window.location.search).get('staffInvite');
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('staffInvite');
     if (code) {
       setInviteCode(code.trim().toUpperCase());
       setMode('staff_login');
       setStaffAction('register');
+    }
+    const salonLink = params.get('salonLink');
+    if (salonLink) {
+      const normalized = salonLink.trim().toUpperCase();
+      setEnrollmentCode(normalized);
+      setMode('register_customer');
+      fetch(`/api/enrollment/links/${encodeURIComponent(normalized)}`)
+        .then((response) => response.ok ? response.json() : null)
+        .then((payload) => setEnrollmentSalon(payload?.salonName || null))
+        .catch(() => setEnrollmentSalon(null));
     }
   }, []);
 
@@ -75,7 +88,8 @@ export const WelcomeAuthView: React.FC = () => {
           pass: password,
           name: fullName,
           phone,
-          hairType
+          hairType,
+          enrollmentCode
         });
       } else if (mode === 'staff_login') {
         if (staffAction === 'login') {
@@ -183,7 +197,11 @@ export const WelcomeAuthView: React.FC = () => {
               <span>Sign in with your email and password to access your appointments & rewards.</span>
             )}
             {mode === 'register_customer' && (
-              <span>Create your customer account to book appointments and earn loyalty points on completed services.</span>
+              <span>
+                {enrollmentSalon
+                  ? `Create your customer account for ${enrollmentSalon}.`
+                  : 'Create your customer account with the salon booking link or invitation from that salon.'}
+              </span>
             )}
             {mode === 'staff_login' && (
               <span>
@@ -342,6 +360,24 @@ export const WelcomeAuthView: React.FC = () => {
                     />
                   </div>
                 </div>
+
+                {mode === 'register_customer' && <div>
+                  <label className="block text-xs font-semibold text-[#2D2D2D] mb-1">Salon booking link or invitation</label>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-[#B68A4C] absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      value={enrollmentCode}
+                      onChange={(e) => setEnrollmentCode(e.target.value.toUpperCase())}
+                      placeholder="BK-XXXXXXXX"
+                      required
+                      className="w-full pl-9 pr-3 py-2 bg-white border border-[#B68A4C]/30 rounded-xl text-xs text-[#2D2D2D] focus:outline-none focus:ring-2 focus:ring-[#8B5E34]"
+                    />
+                  </div>
+                  <p className="text-[10px] text-gray-500 mt-1">
+                    Membership is assigned by the salon that issued this link. Existing accounts keep their current salon.
+                  </p>
+                </div>}
 
                 {mode === 'register_customer' && <div>
                   <label className="block text-xs font-semibold text-[#2D2D2D] mb-1">Hair Type / Texture</label>

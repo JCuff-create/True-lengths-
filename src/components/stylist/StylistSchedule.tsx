@@ -53,7 +53,7 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
   // Edit Form Fields
   const [editName, setEditName] = useState<string>(stylist.name);
   const [editTitle, setEditTitle] = useState<string>(stylist.roleTitle);
-  const [editCommission, setEditCommission] = useState<number>(Math.round(stylist.commissionRate * 100));
+  const [editCommission, setEditCommission] = useState<number>(Math.round((stylist.commissionRate ?? 0) * 100));
   const [editAvatar, setEditAvatar] = useState<string>(stylist.avatar);
   const [editBio, setEditBio] = useState<string>(stylist.bio || '');
   const [editSpecialties, setEditSpecialties] = useState<string>(stylist.specialties ? stylist.specialties.join(', ') : '');
@@ -95,7 +95,7 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
   const handleOpenEdit = () => {
     setEditName(currentStylist.name);
     setEditTitle(currentStylist.roleTitle);
-    setEditCommission(Math.round(currentStylist.commissionRate * 100));
+    setEditCommission(Math.round((currentStylist.commissionRate ?? 0) * 100));
     setEditAvatar(currentStylist.avatar);
     setEditBio(currentStylist.bio || '');
     setEditSpecialties(currentStylist.specialties ? currentStylist.specialties.join(', ') : '');
@@ -160,7 +160,7 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
         ...currentStylist,
         name: editName.trim() || currentStylist.name,
         roleTitle: editTitle.trim() || currentStylist.roleTitle,
-        commissionRate: Math.min(Math.max(editCommission, 0), 100) / 100,
+        commissionRate: currentStylist.commissionRate ?? 0,
         avatar,
         bio: editBio.trim(),
         specialties: editSpecialties
@@ -262,7 +262,7 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
             <div className="bg-[#F4F1EC] border border-[#B68A4C]/20 px-3.5 sm:px-4 py-2 rounded-xl text-right">
               <p className="text-[10px] text-[#2D2D2D]/60 uppercase font-bold">Commission Split</p>
               <p className="font-serif font-bold text-base sm:text-lg text-[#8B5E34]">
-                {Math.round(currentStylist.commissionRate * 100)}%
+                {Math.round((currentStylist.commissionRate ?? 0) * 100)}%
               </p>
             </div>
 
@@ -595,35 +595,11 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
                 </div>
               </div>
 
-              {/* Commission Split Slider & Input */}
-              <div className="bg-[#F4F1EC] p-3.5 rounded-xl border border-[#B68A4C]/25 space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold uppercase tracking-wider text-[#8B5E34]">
-                    Commission Split %
-                  </label>
-                  <span className="font-serif font-bold text-sm text-[#8B5E34] bg-[#FAF8F5] px-2.5 py-0.5 rounded-md border border-[#B68A4C]/20">
-                    {editCommission}%
-                  </span>
-                </div>
-                <div className="flex items-center gap-3">
-                  <input
-                    type="range"
-                    min="10"
-                    max="90"
-                    step="5"
-                    value={editCommission}
-                    onChange={(e) => setEditCommission(parseInt(e.target.value, 10))}
-                    className="flex-1 accent-[#8B5E34] cursor-pointer"
-                  />
-                  <input
-                    type="number"
-                    min="0"
-                    max="100"
-                    value={editCommission}
-                    onChange={(e) => setEditCommission(parseInt(e.target.value, 10) || 0)}
-                    className="w-16 bg-[#FAF8F5] border border-[#B68A4C]/30 rounded-lg px-2 py-1 text-xs font-bold text-center text-[#2D2D2D]"
-                  />
-                </div>
+              <div className="bg-[#F4F1EC] p-3.5 rounded-xl border border-[#B68A4C]/25">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#8B5E34]">Commission Split</p>
+                <p className="text-xs text-[#2D2D2D]/70 mt-1">
+                  {Math.round((currentStylist.commissionRate ?? 0) * 100)}% is set by the salon owner.
+                </p>
               </div>
 
               {/* Bio Textarea */}

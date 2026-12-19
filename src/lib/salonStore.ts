@@ -33,6 +33,7 @@ export const DEFAULT_SALON_ID = 'truelengths-main';
 export const SALON_COLLECTIONS = {
   services: 'services',
   stylists: 'stylists',
+  publicStylists: 'publicStylists',
   appointments: 'appointments',
   gallery: 'gallery',
   inventory: 'inventory',
@@ -65,18 +66,29 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<strin
   return out;
 }
 
+const SALON_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+export function explicitSalonId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const salonId = value.trim();
+  return SALON_ID_PATTERN.test(salonId) ? salonId : null;
+}
+
 export async function upsertSalonDoc(
   collectionName: SalonCollection,
   id: string,
-  data: Record<string, unknown>
+  data: Record<string, unknown>,
+  salonId: string
 ): Promise<void> {
+  const membership = explicitSalonId(salonId);
+  if (!membership) throw new Error('Salon membership is required.');
   const ref = doc(db, collectionName, id);
   await setDoc(
     ref,
     {
       ...stripUndefined(data),
       id,
-      salonId: DEFAULT_SALON_ID,
+      salonId: membership,
       updatedAt: serverTimestamp(),
     },
     { merge: true }
@@ -128,19 +140,28 @@ export function subscribeSalonCollection<T extends { id: string }>(
   );
 }
 
-export function appointmentConstraintsForRole(
-  role: UserRole,
-  uid: string
-): QueryConstraint[] {
-  if (role === 'customer') {
-    return [where('customerId', '==', uid)];
-  }
-  return [];
+export function salonEqualityConstraints(salonId: string): QueryConstraint[] {
+  const membership = explicitSalonId(salonId);
+  if (!membership) throw new Error('Salon membership is required.');
+  return [where('salonId', '==', membership)];
 }
 
-export function giftCardConstraintsForRole(role: UserRole, uid: string): QueryConstraint[] {
-  if (role === 'owner') return [];
-  return [where('createdByUid', '==', uid)];
+export function appointmentConstraintsForRole(
+  role: UserRole,
+  uid: string,
+  salonId: string
+): QueryConstraint[] {
+  const membership = salonEqualityConstraints(salonId);
+  if (role === 'customer') {
+    return [where('customerId', '==', uid), ...membership];
+  }
+  return membership;
+}
+
+export function giftCardConstraintsForRole(role: UserRole, uid: string, salonId: string): QueryConstraint[] {
+  const membership = salonEqualityConstraints(salonId);
+  if (role === 'owner') return membership;
+  return [where('createdByUid', '==', uid), ...membership];
 }
 
 export function notificationConstraintsForRole(role: UserRole): QueryConstraint[] {
@@ -211,7 +232,11 @@ export function computeMetricsFromAppointments(
 }
 
 export function newId(prefix: string): string {
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  return `${prefix}-${crypto.randomUUID()}`;
+}
+
+export function newGiftCardCode(): string {
+  return `TL-${crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase()}`;
 }
 
 export type SalonDataBundle = {

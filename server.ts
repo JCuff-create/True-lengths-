@@ -11,10 +11,15 @@ import { FieldValue, getFirestore as getAdminFirestore } from 'firebase-admin/fi
 import { getStorage as getAdminStorage } from 'firebase-admin/storage';
 import firebaseConfigJson from './firebase-applet-config.json';
 import { canUploadAvatar } from './src/server/avatarAuthorization';
+import { avatarBytesMatchDeclaredType } from './src/server/avatarImage';
+import { createRateLimit } from './src/server/rateLimit';
 import { createMarketingHandler, createMarketingCopyHandler } from './src/server/marketing';
 import { createAiAccess, aiLimits } from './src/server/aiAccess';
 import { createLoyaltyHandler } from './src/server/loyalty';
 import { createNotificationHandler } from './src/server/notifications';
+import { createEnrollmentHandlers } from './src/server/enrollment';
+import { createGiftCardHandlers } from './src/server/giftCards';
+import { createPublicStylistHandler } from './src/server/publicStylists';
 
 // Runtime-injected values take precedence; Cursor/local development can use either file.
 loadEnv({ path: ['.env.local', '.env'], quiet: true });
@@ -22,11 +27,16 @@ loadEnv({ path: ['.env.local', '.env'], quiet: true });
 const app = express();
 // Cloud Run injects PORT (typically 8080). Local / AI Studio default to 3000.
 const PORT = Number(process.env.PORT) || 3000;
-const DEFAULT_SALON_ID = 'truelengths-main';
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 const ALLOWED_AVATAR_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const ACCOUNT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
-app.use(express.json());
+app.use(express.json({
+  limit: '100kb',
+  verify: (req, _res, buf) => {
+    (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
+  },
+}));
 
 const adminApp = getAdminApps().length
   ? getAdminApps()[0]
@@ -42,12 +52,31 @@ const adminDb = firebaseConfigJson.firestoreDatabaseId
 const adminBucket = getAdminStorage(adminApp).bucket(firebaseConfigJson.storageBucket);
 
 const loyaltyOptions = { db: adminDb, verifyToken: (token: string) => adminAuth.verifyIdToken(token, true) };
-app.post('/api/notifications/send', createNotificationHandler(loyaltyOptions));
-app.post('/api/loyalty/redeem', createLoyaltyHandler({ ...loyaltyOptions, operation: 'redeem' }));
-app.post('/api/loyalty/appointments/:appointmentId/status', createLoyaltyHandler({ ...loyaltyOptions, operation: 'status' }));
+app.post('/api/notifications/send', createRateLimit({ route: 'notifications', max: 30, windowMs: 60_000 }), createNotificationHandler(loyaltyOptions));
+app.post('/api/loyalty/redeem', createRateLimit({ route: 'loyalty-redeem', max: 20, windowMs: 60_000 }), createLoyaltyHandler({ ...loyaltyOptions, operation: 'redeem' }));
+app.post('/api/loyalty/appointments/:appointmentId/status', createRateLimit({ route: 'loyalty-status', max: 30, windowMs: 60_000 }), createLoyaltyHandler({ ...loyaltyOptions, operation: 'status' }));
+
+const loopbackEmulator = /^(127\.0\.0\.1|localhost):\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST || '');
+const giftCardWebhookSecret = process.env.GIFT_CARD_WEBHOOK_SECRET
+  || (loopbackEmulator ? 'emulator-only-gift-card-webhook' : undefined);
+const enrollment = createEnrollmentHandlers(loyaltyOptions);
+const giftCards = createGiftCardHandlers({
+  ...loyaltyOptions,
+  webhookSecret: giftCardWebhookSecret,
+  allowEmulatorPay: loopbackEmulator,
+});
+app.post('/api/enrollment/booking-links', createRateLimit({ route: 'enrollment-link', max: 10, windowMs: 60_000 }), enrollment.createBookingLink);
+app.post('/api/enrollment/customer-invites', createRateLimit({ route: 'enrollment-invite', max: 10, windowMs: 60_000 }), enrollment.createCustomerInvite);
+app.get('/api/enrollment/links/:linkId', createRateLimit({ route: 'enrollment-read', max: 30, windowMs: 60_000 }), enrollment.readBookingLink);
+app.post('/api/enrollment/customer', createRateLimit({ route: 'enrollment-customer', max: 10, windowMs: 60_000 }), enrollment.registerCustomer);
+app.get('/api/public/stylists', createRateLimit({ route: 'public-stylists', max: 60, windowMs: 60_000 }), createPublicStylistHandler(adminDb));
+app.post('/api/gift-cards/checkout', createRateLimit({ route: 'gift-checkout', max: 10, windowMs: 60_000 }), giftCards.checkout);
+app.post('/api/gift-cards/webhook', createRateLimit({ route: 'gift-webhook', max: 30, windowMs: 60_000 }), giftCards.webhook);
+app.post('/api/gift-cards/emulator-pay', createRateLimit({ route: 'gift-emulator-pay', max: 10, windowMs: 60_000 }), giftCards.emulatorPay);
+app.post('/api/gift-cards/promotional', createRateLimit({ route: 'gift-promo', max: 10, windowMs: 60_000 }), giftCards.promotional);
 
 for (const action of ['preview', 'send'] as const) {
-  app.post(`/api/marketing/${action}`, createMarketingHandler({
+  app.post(`/api/marketing/${action}`, createRateLimit({ route: `marketing-${action}`, max: 10, windowMs: 60_000 }), createMarketingHandler({
     db: adminDb, verifyToken: (token) => adminAuth.verifyIdToken(token, true), preview: action === 'preview',
   }));
 }
@@ -62,6 +91,7 @@ function bearerToken(authorizationHeader?: string) {
 // be authorized here and written with the Admin SDK.
 app.post(
   '/api/users/:targetUid/avatar',
+  createRateLimit({ route: 'avatar', max: 10, windowMs: 60_000 }),
   express.raw({ type: '*/*', limit: MAX_AVATAR_BYTES + 1 }),
   async (req, res) => {
     try {
@@ -78,23 +108,24 @@ app.post(
       if (image.length > MAX_AVATAR_BYTES) {
         return res.status(413).json({ error: 'Profile pictures must be 5 MB or smaller.' });
       }
-
-      const decoded = await adminAuth.verifyIdToken(token);
-      const targetUid = String(req.params.targetUid || '').trim();
-      if (!targetUid) return res.status(400).json({ error: 'A valid profile is required.' });
-
-      let actor;
-      let target;
-      if (decoded.uid !== targetUid) {
-        const [actorSnapshot, targetSnapshot] = await Promise.all([
-          adminDb.doc(`users/${decoded.uid}`).get(),
-          adminDb.doc(`users/${targetUid}`).get(),
-        ]);
-        actor = actorSnapshot.data();
-        target = targetSnapshot.data();
+      if (!avatarBytesMatchDeclaredType(image, contentType)) {
+        return res.status(415).json({ error: 'Choose a JPG, PNG, or WebP image.' });
       }
 
-      if (!canUploadAvatar(decoded.uid, targetUid, actor, target, DEFAULT_SALON_ID)) {
+      const decoded = await adminAuth.verifyIdToken(token, true);
+      const targetUid = String(req.params.targetUid || '').trim();
+      if (!ACCOUNT_ID_PATTERN.test(decoded.uid) || !ACCOUNT_ID_PATTERN.test(targetUid)) {
+        return res.status(400).json({ error: 'A valid profile is required.' });
+      }
+
+      const [actorSnapshot, targetSnapshot] = await Promise.all([
+        adminDb.doc(`users/${decoded.uid}`).get(),
+        decoded.uid === targetUid ? Promise.resolve(null) : adminDb.doc(`users/${targetUid}`).get(),
+      ]);
+      const actor = actorSnapshot.data();
+      const target = targetSnapshot ? targetSnapshot.data() : actor;
+
+      if (!canUploadAvatar(decoded.uid, targetUid, actor, target)) {
         return res.status(403).json({ error: 'You do not have permission to update this profile picture.' });
       }
 
@@ -113,7 +144,7 @@ app.post(
       const avatar = `https://firebasestorage.googleapis.com/v0/b/${adminBucket.name}/o/${encodedPath}?alt=media&token=${downloadToken}`;
       return res.json({ ok: true, avatar });
     } catch (error: any) {
-      console.error('Avatar upload failed:', error);
+      console.error('Avatar upload failed');
       if (error?.code?.startsWith?.('auth/')) {
         return res.status(401).json({ error: 'Your session expired. Sign in again and retry.' });
       }
@@ -124,12 +155,12 @@ app.post(
 
 // Permanent removal must run on the trusted server: client SDKs cannot delete
 // another Firebase Authentication user. Historical appointments are retained.
-app.post('/api/admin/stylists/permanent-remove', async (req, res) => {
+app.post('/api/admin/stylists/permanent-remove', createRateLimit({ route: 'stylist-remove', max: 5, windowMs: 60_000 }), async (req, res) => {
   try {
     const token = bearerToken(req.header('authorization'));
     if (!token) return res.status(401).json({ error: 'Owner authentication is required.' });
 
-    const decoded = await adminAuth.verifyIdToken(token);
+    const decoded = await adminAuth.verifyIdToken(token, true);
     const ownerSnapshot = await adminDb.doc(`users/${decoded.uid}`).get();
     const owner = ownerSnapshot.data();
     if (!ownerSnapshot.exists || owner?.role !== 'owner' || owner?.status !== 'active') {
@@ -138,7 +169,7 @@ app.post('/api/admin/stylists/permanent-remove', async (req, res) => {
 
     const targetUid = String(req.body?.targetUid || '').trim();
     const confirmationEmail = String(req.body?.confirmationEmail || '').trim().toLowerCase();
-    if (!targetUid || targetUid === decoded.uid) {
+    if (!ACCOUNT_ID_PATTERN.test(targetUid) || targetUid === decoded.uid) {
       return res.status(400).json({ error: 'A valid stylist account is required.' });
     }
 
@@ -148,12 +179,9 @@ app.post('/api/admin/stylists/permanent-remove', async (req, res) => {
     if (!targetSnapshot.exists || target?.role !== 'stylist') {
       return res.status(404).json({ error: 'Stylist profile not found.' });
     }
-    // Profiles created before salon IDs were required belong to the original
-    // True Lengths tenant. Normalize only missing legacy values; an explicit
-    // different salon ID must still be rejected.
-    const ownerSalonId = String(owner.salonId || DEFAULT_SALON_ID).trim();
-    const targetSalonId = String(target.salonId || DEFAULT_SALON_ID).trim();
-    if (targetSalonId !== ownerSalonId) {
+    const ownerSalonId = typeof owner.salonId === 'string' ? owner.salonId.trim() : '';
+    const targetSalonId = typeof target.salonId === 'string' ? target.salonId.trim() : '';
+    if (!ACCOUNT_ID_PATTERN.test(ownerSalonId) || ownerSalonId !== targetSalonId) {
       return res.status(403).json({ error: 'This stylist belongs to a different salon.' });
     }
     if (confirmationEmail !== String(target.email || '').trim().toLowerCase()) {
@@ -182,10 +210,13 @@ app.post('/api/admin/stylists/permanent-remove', async (req, res) => {
     const inviteSnapshots = await adminDb
       .collection('staffInvites')
       .where('email', '==', String(target.email || '').trim().toLowerCase())
+      .where('salonId', '==', ownerSalonId)
+      .limit(50)
       .get();
     const cleanupBatch = adminDb.batch();
     cleanupBatch.delete(targetRef);
     cleanupBatch.delete(adminDb.doc(`stylists/${targetUid}`));
+    cleanupBatch.delete(adminDb.doc(`publicStylists/${targetUid}`));
     inviteSnapshots.docs.forEach((invite) => cleanupBatch.delete(invite.ref));
     await cleanupBatch.commit();
 
@@ -195,7 +226,7 @@ app.post('/api/admin/stylists/permanent-remove', async (req, res) => {
       preservedAppointmentHistory: true,
     });
   } catch (error: any) {
-    console.error('Permanent stylist removal failed:', error);
+    console.error('Permanent stylist removal failed');
     return res.status(500).json({ error: 'Permanent removal failed. The stylist was left disabled for safety.' });
   }
 });

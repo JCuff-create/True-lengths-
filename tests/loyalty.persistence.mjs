@@ -103,7 +103,7 @@ export async function runLoyaltyChecks(testEnv, check) {
     await check('profile creation cannot mint loyalty balances, tiers, privileges or foreign memberships', async () => {
       const seed = (uid) => ({ uid, id: uid, name: 'New customer', email: `${uid}@example.com`, role: 'customer', status: 'active', salonId, loyaltyPoints: 0, loyaltyTier: 'Gold', createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
       const uid = `lp-new-${randomUUID()}`;
-      await assertSucceeds(setDoc(doc(client(uid), `users/${uid}`), seed(uid)));
+      await assertFails(setDoc(doc(client(uid), `users/${uid}`), seed(uid)));
       for (const patch of [{ loyaltyPoints: 5000 }, { loyaltyPoints: -1 }, { loyaltyTier: 'Diamond' }, { loyaltyLifetimePoints: 999 }, { role: 'owner' }, { status: 'pending' }, { salonId: 'foreign' }, { uid: 'spoof' }, { email: 'spoof@example.com' }, { isAdmin: true }, { createdAt: new Date('2000-01-01') }]) {
         const key = `lp-new-${randomUUID()}`; await assertFails(setDoc(doc(client(key), `users/${key}`), { ...seed(key), ...patch }));
       }

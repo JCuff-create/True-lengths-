@@ -47,6 +47,28 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isActiveMember() {
+      return hasUserDoc() && userDoc().status == 'active';
+    }
+
+    function memberSalon() {
+      return userDoc().get('salonId', 'truelengths-main');
+    }
+
+    function recordSalon(data) {
+      return data.get('salonId', 'truelengths-main');
+    }
+
+    function sameSalon(data) {
+      return hasUserDoc() && recordSalon(data) == memberSalon();
+    }
+
+    function explicitMemberSalon(data) {
+      return isActiveMember()
+        && data.salonId is string
+        && data.salonId == memberSalon();
+    }
+
     // Membership must be explicit; missing legacy membership needs review.
     function inMemberSalon(data) {
       return hasUserDoc() && userDoc().salonId is string
@@ -122,8 +144,8 @@ service cloud.firestore {
       let data = request.resource.data;
       let catalogService = get(/databases/$(database)/documents/services/$(data.serviceId)).data;
       return data.customerId == request.auth.uid && data.status == 'upcoming'
-        && data.get('salonId', 'truelengths-main') == userDoc().get('salonId', 'truelengths-main')
-        && catalogService.get('salonId', 'truelengths-main') == userDoc().get('salonId', 'truelengths-main')
+        && data.salonId == memberSalon()
+        && catalogService.get('salonId', 'truelengths-main') == memberSalon()
         && data.price is number && data.price >= 0 && data.price == catalogService.price
         && !data.keys().hasAny(['loyaltyAwardId', 'loyaltyPointsAwarded', 'completedAt']);
     }
@@ -143,21 +165,20 @@ service cloud.firestore {
             && inMemberSalon(resource.data)
             && resource.data.role in ['customer', 'stylist']);
 
-      allow create: if isSelf(userId) && safeInitialProfile(userId) && (
-        (request.resource.data.role == 'customer'
-          && request.resource.data.status == 'active'
-          && request.resource.data.salonId == 'truelengths-main'
-          && !('inviteCode' in request.resource.data))
-        || (request.resource.data.role == 'stylist'
-          && request.resource.data.status == 'pending'
-          && request.resource.data.uid == request.auth.uid
-          && validConsumedStaffInvite())
-      );
+      // Customer membership is assigned only by the trusted enrollment API.
+      allow create: if isSelf(userId) && safeInitialProfile(userId)
+        && request.resource.data.role == 'stylist'
+        && request.resource.data.status == 'pending'
+        && request.resource.data.uid == request.auth.uid
+        && validConsumedStaffInvite();
 
       allow update: if (isActiveOwner()
           && inMemberSalon(resource.data) && inMemberSalon(request.resource.data)
           && !request.resource.data.diff(resource.data).affectedKeys()
-            .hasAny(['loyaltyPoints', 'loyaltyTier', 'loyaltyLifetimePoints', 'uid', 'id', 'email', 'salonId']))
+            .hasAny(['loyaltyPoints', 'loyaltyTier', 'loyaltyLifetimePoints', 'uid', 'id', 'email', 'salonId'])
+          && request.resource.data.role in ['customer', 'stylist', 'owner']
+          && request.resource.data.status in ['active', 'pending', 'disabled']
+          && (resource.data.role == 'owner') == (request.resource.data.role == 'owner'))
         || (isSelf(userId) && safePersonalUpdate());
 
       allow delete: if isActiveOwner() && inMemberSalon(resource.data);
@@ -167,28 +188,57 @@ service cloud.firestore {
     // PUBLIC SALON CATALOG — read OK for browsing/booking; writes owner-only
     // ------------------------------------------------------------------
     match /services/{id} {
-      allow read: if true;
-      allow write: if isActiveOwner();
+      allow get: if true;
+      allow list: if explicitMemberSalon(resource.data);
+      allow create: if isActiveOwner() && request.resource.data.salonId == memberSalon();
+      allow update: if isActiveOwner() && sameSalon(resource.data)
+        && recordSalon(request.resource.data) == memberSalon();
+      allow delete: if isActiveOwner() && sameSalon(resource.data);
     }
 
     match /stylists/{id} {
-      // Public directory for booking; stylists may update their own card
-      allow read: if true;
-      allow create: if isActiveOwner()
-        || (isActiveStylist() && isSelf(id));
-      allow update: if isActiveOwner()
-        || (isActiveStylist() && isSelf(id));
-      allow delete: if isActiveOwner();
+      // Confidential employee fields stay on this collection. Customers use publicStylists.
+      allow get: if isStaffOrOwner() && sameSalon(resource.data);
+      allow list: if isStaffOrOwner() && explicitMemberSalon(resource.data);
+      allow create: if (isActiveOwner() && request.resource.data.salonId == memberSalon())
+        || (isActiveStylist() && isSelf(id) && request.resource.data.salonId == memberSalon());
+      allow update: if (isActiveOwner() && sameSalon(resource.data)
+          && recordSalon(request.resource.data) == memberSalon())
+        || (isActiveStylist() && isSelf(id) && sameSalon(resource.data)
+          && recordSalon(request.resource.data) == memberSalon()
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['name', 'roleTitle', 'bio', 'avatar', 'specialties', 'weeklyAvailability', 'salonId', 'updatedAt']));
+      allow delete: if isActiveOwner() && sameSalon(resource.data);
+    }
+
+    function publicStylistWrite() {
+      return request.resource.data.keys().hasOnly([
+          'id', 'name', 'roleTitle', 'bio', 'avatar', 'rating', 'totalReviews',
+          'specialties', 'active', 'weeklyAvailability', 'salonId', 'updatedAt'
+        ])
+        && request.resource.data.salonId == memberSalon()
+        && !request.resource.data.keys().hasAny(['commissionRate', 'email', 'phone', 'notes']);
+    }
+
+    match /publicStylists/{id} {
+      allow get: if true;
+      allow list: if explicitMemberSalon(resource.data);
+      allow create, update: if isStaffOrOwner() && publicStylistWrite();
+      allow delete: if isActiveOwner() && sameSalon(resource.data);
     }
 
     match /gallery/{id} {
-      allow read: if true;
-      allow create, update: if isStaffOrOwner();
-      allow delete: if isActiveOwner();
+      allow get: if true;
+      allow list: if explicitMemberSalon(resource.data);
+      allow create: if isStaffOrOwner() && request.resource.data.salonId == memberSalon();
+      allow update: if isStaffOrOwner() && sameSalon(resource.data)
+        && recordSalon(request.resource.data) == memberSalon();
+      allow delete: if isActiveOwner() && sameSalon(resource.data);
     }
 
     match /loyaltyRewards/{id} {
-      allow read: if true;
+      allow get: if true;
+      allow list: if explicitMemberSalon(resource.data);
       allow create: if isActiveOwner() && inMemberSalon(request.resource.data);
       allow update: if isActiveOwner() && inMemberSalon(resource.data)
         && inMemberSalon(request.resource.data);
@@ -196,38 +246,43 @@ service cloud.firestore {
     }
 
     match /salons/{salonId} {
-      allow read: if true;
-      allow write: if isActiveOwner();
+      allow get: if true;
+      allow list: if isActiveMember() && salonId == memberSalon();
+      allow write: if isActiveOwner() && salonId == memberSalon();
     }
 
     // ------------------------------------------------------------------
     // APPOINTMENTS — not public (contain customer PII)
     // ------------------------------------------------------------------
     match /appointments/{id} {
-      allow read: if isActiveOwner()
-        || isActiveStylist()
-        || (isSignedIn() && resource.data.customerId == request.auth.uid);
+      allow get: if (isStaffOrOwner() && sameSalon(resource.data))
+        || (isActiveCustomer() && resource.data.customerId == request.auth.uid && sameSalon(resource.data));
+      allow list: if (isStaffOrOwner() && resource.data.salonId == memberSalon())
+        || (isActiveCustomer()
+            && resource.data.customerId == request.auth.uid
+            && resource.data.salonId == memberSalon());
 
       allow create: if (isStaffOrOwner()
           && request.resource.data.status == 'upcoming'
-          && request.resource.data.get('salonId', 'truelengths-main') == userDoc().get('salonId', 'truelengths-main')
+          && request.resource.data.salonId == memberSalon()
           && (isActiveOwner() || request.resource.data.stylistId == request.auth.uid)
           && !request.resource.data.keys().hasAny(['loyaltyAwardId', 'loyaltyPointsAwarded', 'completedAt']))
         || (isActiveCustomer() && validCustomerBooking());
 
       allow update: if (isActiveOwner()
-          && resource.data.get('salonId', 'truelengths-main') == userDoc().get('salonId', 'truelengths-main')
-          && request.resource.data.get('salonId', 'truelengths-main') == userDoc().get('salonId', 'truelengths-main')
+          && sameSalon(resource.data)
+          && recordSalon(request.resource.data) == memberSalon()
           && !request.resource.data.diff(resource.data).affectedKeys()
             .hasAny(['status', 'loyaltyAwardId', 'loyaltyPointsAwarded', 'completedAt']))
         || (isActiveStylist() && resource.data.stylistId == request.auth.uid
-          && resource.data.get('salonId', 'truelengths-main') == userDoc().get('salonId', 'truelengths-main')
+          && sameSalon(resource.data)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['notes', 'formulaId', 'reminderSent', 'updatedAt']))
         || (isActiveCustomer()
             && resource.data.customerId == request.auth.uid
+            && sameSalon(resource.data)
             && customerAppointmentUpdateSafe());
 
-      allow delete: if isActiveOwner();
+      allow delete: if isActiveOwner() && sameSalon(resource.data);
     }
 
     // Immutable financial/loyalty receipts: only trusted server operations write them.
@@ -276,20 +331,57 @@ service cloud.firestore {
     }
 
     match /formulas/{id} {
-      allow read, write: if isStaffOrOwner();
+      allow get: if isStaffOrOwner() && sameSalon(resource.data);
+      allow list: if isStaffOrOwner() && resource.data.salonId == memberSalon();
+      allow create: if isStaffOrOwner() && request.resource.data.salonId == memberSalon();
+      allow update: if isStaffOrOwner() && sameSalon(resource.data)
+        && recordSalon(request.resource.data) == memberSalon();
+      allow delete: if isStaffOrOwner() && sameSalon(resource.data);
     }
 
     // ------------------------------------------------------------------
     // GIFT CARDS — purchaser + owner; no public access to codes
     // ------------------------------------------------------------------
     match /giftCards/{id} {
-      allow read: if isActiveOwner()
-        || (isSignedIn() && resource.data.createdByUid == request.auth.uid);
+      allow get: if (isActiveOwner() && sameSalon(resource.data))
+        || (isActiveMember() && resource.data.createdByUid == request.auth.uid && sameSalon(resource.data));
+      allow list: if (isActiveOwner() && resource.data.salonId == memberSalon())
+        || (isActiveMember()
+            && resource.data.createdByUid == request.auth.uid
+            && resource.data.salonId == memberSalon());
 
-      allow create: if isSignedIn()
-        && request.resource.data.createdByUid == request.auth.uid;
+      allow create: if false;
 
-      allow update, delete: if isActiveOwner();
+      allow update: if isActiveOwner()
+        && sameSalon(resource.data)
+        && sameSalon(request.resource.data)
+        && request.resource.data.initialBalance == resource.data.initialBalance
+        && request.resource.data.code == resource.data.code
+        && request.resource.data.createdByUid == resource.data.createdByUid
+        && request.resource.data.salonId == resource.data.salonId
+        && request.resource.data.currentBalance is number
+        && request.resource.data.currentBalance >= 0
+        && request.resource.data.currentBalance <= resource.data.initialBalance;
+      allow delete: if isActiveOwner() && sameSalon(resource.data);
+    }
+
+    match /giftCardPayments/{id} {
+      allow read, write: if false;
+    }
+
+    match /giftCardTransactions/{id} {
+      allow read, write: if false;
+    }
+
+    match /giftCardAudit/{id} {
+      allow read: if isActiveOwner() && resource.data.salonId == memberSalon();
+      allow write: if false;
+    }
+
+    match /salonEnrollmentLinks/{linkId} {
+      allow get: if isActiveOwner() && sameSalon(resource.data);
+      allow list: if isActiveOwner() && resource.data.salonId == memberSalon();
+      allow write: if false;
     }
 
     // ------------------------------------------------------------------
@@ -316,10 +408,17 @@ service cloud.firestore {
     // Invitees cannot list invitations or change protected invitation fields.
     // ------------------------------------------------------------------
     match /staffInvites/{inviteId} {
-      allow get: if isActiveOwner() || canReadPendingInvite();
-      allow list: if isActiveOwner();
-      allow create, delete: if isActiveOwner();
-      allow update: if isActiveOwner() || canConsumePendingInvite();
+      allow get: if (isActiveOwner() && sameSalon(resource.data)) || canReadPendingInvite();
+      allow list: if isActiveOwner() && resource.data.salonId == memberSalon();
+      allow create: if isActiveOwner()
+        && request.resource.data.salonId == memberSalon()
+        && request.resource.data.role == 'stylist'
+        && request.resource.data.status == 'pending'
+        && request.resource.data.inviteId == inviteId;
+      allow delete: if isActiveOwner() && sameSalon(resource.data);
+      allow update: if (isActiveOwner() && sameSalon(resource.data)
+          && recordSalon(request.resource.data) == memberSalon())
+        || canConsumePendingInvite();
     }
 
     // Default deny — no catch-all signed-in read/write

@@ -6,6 +6,7 @@ import {
   validateAvatarFile,
 } from '../src/lib/avatarUpload';
 import { canUploadAvatar } from '../src/server/avatarAuthorization';
+import { avatarBytesMatchDeclaredType, detectAvatarContentType } from '../src/server/avatarImage';
 
 test('accepts supported images at or below the upload limit', () => {
   assert.equal(validateAvatarFile({ type: 'image/jpeg', size: 100_000 }), null);
@@ -30,8 +31,11 @@ test('accepts only empty or web avatar URLs', () => {
   assert.equal(isValidAvatarUrl('not-a-url'), false);
 });
 
-test('allows self avatar uploads', () => {
-  assert.equal(canUploadAvatar('user-1', 'user-1', undefined, undefined), true);
+test('allows self avatar uploads only for an active profile', () => {
+  assert.equal(canUploadAvatar('user-1', 'user-1', { status: 'active', role: 'customer', salonId: 'salon-a' }, { status: 'active' }), true);
+  assert.equal(canUploadAvatar('user-1', 'user-1', undefined, undefined), false);
+  assert.equal(canUploadAvatar('user-1', 'user-1', { status: 'disabled', role: 'customer', salonId: 'salon-a' }, undefined), false);
+  assert.equal(canUploadAvatar('user-1', 'user-1', { status: 'pending', role: 'stylist', salonId: 'salon-a' }, undefined), false);
 });
 
 test('allows active owners to upload for same-salon stylists', () => {
@@ -46,7 +50,7 @@ test('allows active owners to upload for same-salon stylists', () => {
     'stylist-1',
     { role: 'owner', status: 'active' },
     { role: 'stylist' }
-  ), true);
+  ), false);
 });
 
 test('rejects unauthorized managed avatar uploads', () => {
@@ -69,4 +73,12 @@ test('rejects unauthorized managed avatar uploads', () => {
     { role: 'owner', status: 'active', salonId: 'salon-b' },
     stylist
   ), false);
+});
+
+test('rejects avatar bytes that do not match the declared image type', () => {
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+  const html = Buffer.from('<html><script>alert(1)</script></html>');
+  assert.equal(detectAvatarContentType(jpeg), 'image/jpeg');
+  assert.equal(avatarBytesMatchDeclaredType(jpeg, 'image/jpeg'), true);
+  assert.equal(avatarBytesMatchDeclaredType(html, 'image/jpeg'), false);
 });

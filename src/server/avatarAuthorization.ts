@@ -4,22 +4,28 @@ type AccountRecord = {
   salonId?: unknown;
 } | undefined;
 
-function salonId(account: AccountRecord, fallback: string): string {
-  return String(account?.salonId || fallback).trim();
+const SALON_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+function explicitSalonId(account: AccountRecord): string | null {
+  if (typeof account?.salonId !== 'string') return null;
+  const salonId = account.salonId.trim();
+  return SALON_ID_PATTERN.test(salonId) ? salonId : null;
 }
 
 export function canUploadAvatar(
   actorUid: string,
   targetUid: string,
   actor: AccountRecord,
-  target: AccountRecord,
-  fallbackSalonId = 'truelengths-main'
+  target: AccountRecord
 ): boolean {
   if (!actorUid || !targetUid) return false;
+  if (actor?.status !== 'active') return false;
   if (actorUid === targetUid) return true;
 
+  const actorSalon = explicitSalonId(actor);
+  const targetSalon = explicitSalonId(target);
   return actor?.role === 'owner'
-    && actor?.status === 'active'
     && target?.role === 'stylist'
-    && salonId(actor, fallbackSalonId) === salonId(target, fallbackSalonId);
+    && Boolean(actorSalon)
+    && actorSalon === targetSalon;
 }

@@ -25,6 +25,7 @@ import { submitPasswordReset, type PasswordResetResult } from '../lib/passwordRe
 import { StaffInvite, UserProfile, UserRole, UserStatus } from '../types';
 import { DEFAULT_SALON_ID, clearLegacyLocalDemoData } from '../lib/salonStore';
 import { personalProfilePatch } from '../lib/personalProfile';
+import { toPublicStylist } from '../lib/publicStylist';
 
 interface AuthContextType {
   firebaseUser: User | null;
@@ -40,6 +41,7 @@ interface AuthContextType {
     name: string;
     phone?: string;
     hairType?: string;
+    enrollmentCode: string;
   }) => Promise<void>;
   signUpStaff: (data: {
     email: string;
@@ -55,6 +57,8 @@ interface AuthContextType {
   reactivateStylistAccount: (targetUid: string) => Promise<void>;
   permanentlyRemoveStylist: (targetUid: string, confirmationEmail: string) => Promise<void>;
   createStaffInvite: (data: { name: string; email: string; phone?: string }) => Promise<StaffInvite>;
+  createSalonBookingLink: () => Promise<{ linkId: string; path: string }>;
+  createCustomerInvite: (email: string) => Promise<{ linkId: string; path: string }>;
   revokeStaffInvite: (inviteId: string) => Promise<void>;
   updateOwnProfile: (incoming: Partial<UserProfile>) => Promise<UserProfile>;
   pendingStaffList: UserProfile[];
@@ -99,15 +103,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const clearError = () => setAuthError(null);
 
-  const fetchUserProfile = async (uid: string, email: string) => {
-    const userRef = doc(db, 'users', uid);
-    const docSnap = await getDoc(userRef);
-
-    if (docSnap.exists()) {
-      setUserProfile(mapUserDoc(uid, email, docSnap.data() as Record<string, unknown>));
-      return;
-    }
-
+  const applyMissingProfile = async () => {
     // Production owners are provisioned out-of-band (Console/Admin). The client
     // never creates or promotes owner profiles from an email allowlist.
     setAuthError(
@@ -120,26 +116,44 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     clearLegacyLocalDemoData();
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+    let stopProfile: (() => void) | undefined;
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      stopProfile?.();
+      stopProfile = undefined;
       setLoading(true);
-      try {
-        if (user) {
-          setFirebaseUser(user);
-          if (!provisioningRef.current) {
-            await fetchUserProfile(user.uid, user.email || '');
-          }
-        } else {
-          setFirebaseUser(null);
-          setUserProfile(null);
-        }
-      } catch (err: any) {
-        console.error('Auth state error:', err);
-        setAuthError(err.message || 'Unable to load profile.');
-      } finally {
+      if (!user) {
+        setFirebaseUser(null);
+        setUserProfile(null);
         setLoading(false);
+        return;
       }
+      setFirebaseUser(user);
+      if (provisioningRef.current) {
+        setLoading(false);
+        return;
+      }
+      stopProfile = onSnapshot(
+        doc(db, 'users', user.uid),
+        async (docSnap) => {
+          if (docSnap.exists()) {
+            setUserProfile(mapUserDoc(user.uid, user.email || '', docSnap.data() as Record<string, unknown>));
+            setLoading(false);
+            return;
+          }
+          await applyMissingProfile();
+          setLoading(false);
+        },
+        async (err) => {
+          console.error('Auth state error:', err);
+          setAuthError(err.message || 'Unable to load profile.');
+          setLoading(false);
+        }
+      );
     });
-    return () => unsubscribe();
+    return () => {
+      stopProfile?.();
+      unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
@@ -188,13 +202,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [userProfile?.role, userProfile?.uid, userProfile?.status, userProfile?.salonId]);
 
   useEffect(() => {
-    if (!userProfile || userProfile.role !== 'owner' || userProfile.status !== 'active') {
+    if (!userProfile || userProfile.role !== 'owner' || userProfile.status !== 'active' || !userProfile.salonId) {
       setStaffInvites([]);
       return;
     }
 
     return onSnapshot(
-      collection(db, 'staffInvites'),
+      query(collection(db, 'staffInvites'), where('salonId', '==', userProfile.salonId)),
       (snapshot) => {
         setStaffInvites(
           snapshot.docs.map((inviteDoc) => ({
@@ -208,7 +222,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setStaffInvites([]);
       }
     );
-  }, [userProfile?.role, userProfile?.status]);
+  }, [userProfile?.role, userProfile?.status, userProfile?.salonId]);
 
   const signIn = async (email: string, pass: string) => {
     setLoading(true);
@@ -217,9 +231,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await signInWithEmailAndPassword(auth, email, pass);
     } catch (err: any) {
       let cleanMsg = 'Invalid email or password. Please verify your credentials.';
-      if (err.code === 'auth/user-not-found') cleanMsg = 'No account found with this email.';
-      if (err.code === 'auth/wrong-password') cleanMsg = 'Incorrect password.';
-      if (err.code === 'auth/invalid-credential') cleanMsg = 'Invalid login credentials.';
+      if (err.code === 'auth/invalid-credential' || err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password') {
+        cleanMsg = 'Invalid email or password. Please verify your credentials.';
+      }
       if (err.code === 'auth/operation-not-allowed') {
         cleanMsg = 'Email/password sign-in is not enabled for this Firebase project.';
       }
@@ -238,37 +252,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     name: string;
     phone?: string;
     hairType?: string;
+    enrollmentCode: string;
   }) => {
     setLoading(true);
     setAuthError(null);
     provisioningRef.current = true;
+    let createdUser: User | null = null;
     try {
+      const enrollmentCode = data.enrollmentCode.trim().toUpperCase();
+      if (!enrollmentCode) throw new Error('A salon booking link or invitation is required.');
       const userCred = await createUserWithEmailAndPassword(auth, data.email, data.pass);
-      const uid = userCred.user.uid;
-      const profileData: UserProfile = {
-        id: uid,
-        uid,
-        name: data.name,
-        email: userCred.user.email || data.email.trim(),
-        phone: data.phone || '',
-        role: 'customer',
-        status: 'active',
-        salonId: DEFAULT_SALON_ID,
-        avatar:
-          'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=300&q=80',
-        hairType: data.hairType || '4C - High Density Coily',
-        loyaltyPoints: 0,
-        loyaltyTier: 'Gold',
-        memberSince: new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
-      };
-      await setDoc(doc(db, 'users', uid), {
-        ...profileData,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      createdUser = userCred.user;
+      const token = await userCred.user.getIdToken();
+      const response = await fetch('/api/enrollment/customer', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          enrollmentCode,
+          name: data.name,
+          phone: data.phone || '',
+          hairType: data.hairType || '4C - High Density Coily',
+        }),
       });
-      setUserProfile(profileData);
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || 'Salon enrollment failed.');
+      const profileSnap = await getDoc(doc(db, 'users', userCred.user.uid));
+      if (!profileSnap.exists()) throw new Error('Salon enrollment did not create a profile.');
+      setUserProfile(mapUserDoc(userCred.user.uid, userCred.user.email || data.email, profileSnap.data()));
       setFirebaseUser(userCred.user);
     } catch (err: any) {
+      if (createdUser) await deleteUser(createdUser).catch(() => undefined);
       let cleanMsg = err.message;
       if (err.code === 'auth/email-already-in-use') cleanMsg = 'An account with this email already exists.';
       if (err.code === 'auth/weak-password') cleanMsg = 'Password should be at least 6 characters.';
@@ -314,6 +330,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (invite.email.trim().toLowerCase() !== normalizedEmail) {
         throw new Error('Use the same email address that received this invitation.');
       }
+      if (typeof invite.salonId !== 'string' || !invite.salonId.trim()) {
+        throw new Error('This invitation is missing salon membership.');
+      }
 
       const profileData: UserProfile = {
         id: uid,
@@ -323,7 +342,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         phone: invite.phone || data.phone || '',
         role: 'stylist',
         status: 'pending',
-        salonId: DEFAULT_SALON_ID,
+        salonId: typeof invite.salonId === 'string' && invite.salonId ? invite.salonId : '',
         avatar:
           'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=300&q=80',
         memberSince: new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
@@ -402,7 +421,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       role: 'stylist',
       updatedAt: serverTimestamp(),
     });
-    batch.set(doc(db, 'stylists', staffUid), {
+    const salonId = staff.salonId || userProfile.salonId || '';
+    if (!salonId) throw new Error('Salon membership is required before approving a stylist.');
+    const directory = {
       id: staffUid,
       name: staff.name,
       roleTitle: 'Stylist',
@@ -412,22 +433,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       totalReviews: 0,
       specialties: [],
       commissionRate: 0.5,
-      salonId: staff.salonId || DEFAULT_SALON_ID,
+      salonId,
       active: true,
+      updatedAt: serverTimestamp(),
+    };
+    batch.set(doc(db, 'stylists', staffUid), directory, { merge: true });
+    batch.set(doc(db, 'publicStylists', staffUid), {
+      ...toPublicStylist({ ...directory, id: staffUid, salonId }),
       updatedAt: serverTimestamp(),
     }, { merge: true });
     await batch.commit();
   };
 
   const createStaffInvite = async (data: { name: string; email: string; phone?: string }) => {
-    if (!userProfile || userProfile.role !== 'owner' || userProfile.status !== 'active') {
+    if (!userProfile || userProfile.role !== 'owner' || userProfile.status !== 'active' || !userProfile.salonId) {
       throw new Error('Unauthorized: Only the salon owner can invite stylists.');
     }
     const normalizedEmail = data.email.trim().toLowerCase();
     const name = data.name.trim();
     if (!name || !normalizedEmail) throw new Error('Stylist name and email are required.');
 
-    const inviteId = `TL-${crypto.randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+    const inviteId = `TL-${crypto.randomUUID().replace(/-/g, '').toUpperCase()}`;
     const invite: StaffInvite = {
       id: inviteId,
       inviteId,
@@ -435,7 +461,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       email: normalizedEmail,
       phone: data.phone?.trim() || '',
       role: 'stylist',
-      salonId: DEFAULT_SALON_ID,
+      salonId: userProfile.salonId,
       status: 'pending',
     };
     await setDoc(doc(db, 'staffInvites', inviteId), {
@@ -445,6 +471,38 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       updatedAt: serverTimestamp(),
     });
     return invite;
+  };
+
+  const ownerAuthHeaders = async () => {
+    if (!userProfile || userProfile.role !== 'owner' || userProfile.status !== 'active' || !firebaseUser) {
+      throw new Error('Unauthorized: Only the salon owner can manage salon enrollment.');
+    }
+    return {
+      Authorization: `Bearer ${await firebaseUser.getIdToken()}`,
+      'Content-Type': 'application/json',
+    };
+  };
+
+  const createSalonBookingLink = async () => {
+    const response = await fetch('/api/enrollment/booking-links', {
+      method: 'POST',
+      headers: await ownerAuthHeaders(),
+      body: JSON.stringify({}),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || 'Unable to create a booking link.');
+    return { linkId: String(result.linkId), path: String(result.path) };
+  };
+
+  const createCustomerInvite = async (email: string) => {
+    const response = await fetch('/api/enrollment/customer-invites', {
+      method: 'POST',
+      headers: await ownerAuthHeaders(),
+      body: JSON.stringify({ email }),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || 'Unable to create a customer invitation.');
+    return { linkId: String(result.linkId), path: String(result.path) };
   };
 
   const revokeStaffInvite = async (inviteId: string) => {
@@ -486,13 +544,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const disableStylistAccount = async (targetUid: string) => {
     requireOwner();
-    getStylistProfile(targetUid);
+    const stylist = getStylistProfile(targetUid);
     const batch = writeBatch(db);
     batch.update(doc(db, 'users', targetUid), {
       status: 'disabled',
       updatedAt: serverTimestamp(),
     });
     batch.set(doc(db, 'stylists', targetUid), {
+      active: false,
+      updatedAt: serverTimestamp(),
+    }, { merge: true });
+    batch.set(doc(db, 'publicStylists', targetUid), {
+      id: targetUid,
+      name: stylist.name,
+      salonId: stylist.salonId || userProfile?.salonId || '',
       active: false,
       updatedAt: serverTimestamp(),
     }, { merge: true });
@@ -509,11 +574,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       status: 'active',
       updatedAt: serverTimestamp(),
     });
-    batch.set(directoryRef, {
+    const salonId = stylist.salonId || userProfile?.salonId || '';
+    if (!salonId) throw new Error('Salon membership is required before reactivating a stylist.');
+    const directory = {
       id: targetUid,
       name: stylist.name,
       avatar: stylist.avatar || '',
-      salonId: stylist.salonId || DEFAULT_SALON_ID,
+      salonId,
       active: true,
       ...(!directorySnapshot.exists() ? {
         roleTitle: 'Stylist',
@@ -522,7 +589,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         totalReviews: 0,
         specialties: [],
         commissionRate: 0.5,
-      } : {}),
+      } : directorySnapshot.data()),
+      updatedAt: serverTimestamp(),
+    };
+    batch.set(directoryRef, directory, { merge: true });
+    batch.set(doc(db, 'publicStylists', targetUid), {
+      ...toPublicStylist({ ...directory, id: targetUid, salonId }),
       updatedAt: serverTimestamp(),
     }, { merge: true });
     await batch.commit();
@@ -570,6 +642,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         reactivateStylistAccount,
         permanentlyRemoveStylist,
         createStaffInvite,
+        createSalonBookingLink,
+        createCustomerInvite,
         revokeStaffInvite,
         updateOwnProfile,
         pendingStaffList,

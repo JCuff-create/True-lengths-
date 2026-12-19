@@ -6,6 +6,7 @@ on:
     branches:
       - main
       - 'cursor/**'
+      - 'security/**'
 
 jobs:
   verify:
@@ -19,6 +20,12 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
 
       - name: Install dependencies
         run: npm ci
@@ -40,6 +47,12 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Secret scan
+        run: npm run test:secrets
+
+      - name: Security unit tests
+        run: npm run test:security
 
       - name: Firestore security rules tests
         run: npm run test:rules
