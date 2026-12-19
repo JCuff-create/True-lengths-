@@ -2,6 +2,7 @@ import React, { useEffect, useState, useMemo } from 'react';
 import { Service, Stylist, Appointment, UserProfile } from '../../types';
 import { ChevronRight, Check, Clock, Calendar, User, Sparkles, ArrowLeft, AlertCircle } from 'lucide-react';
 import { buildBookableTimes, isStylistWorkingOnDate } from '../../lib/stylistAvailability';
+import { AvatarImage } from '../common/AvatarImage';
 
 interface BookingFlowProps {
   services: Service[];
@@ -294,7 +295,7 @@ export const BookingFlow: React.FC<BookingFlowProps> = ({
                     }`}
                   >
                     <div className="flex items-center space-x-3">
-                      <img
+                      <AvatarImage
                         src={st.avatar}
                         alt={st.name}
                         className="w-12 h-12 rounded-full object-cover border border-[#B68A4C]/30 shrink-0"

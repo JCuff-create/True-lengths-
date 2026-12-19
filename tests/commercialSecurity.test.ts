@@ -36,6 +36,21 @@ test('public stylist responses omit commission and other confidential fields', (
   );
 });
 
+test('gift card checkout stays disabled unless emulator purchasing is explicitly enabled', async () => {
+  const { createGiftCardHandlers } = await import('../src/server/giftCards');
+  const handlers = createGiftCardHandlers({
+    db: { doc: () => ({ get: async () => ({ data: () => undefined }) }) } as any,
+    verifyToken: async () => ({ uid: 'cust' }),
+    webhookSecret: 'secret',
+    allowEmulatorPay: false,
+    purchaseEnabled: false,
+  });
+  const availability = await new Promise<any>((resolve) => {
+    handlers.availability({} as any, { json: resolve } as any, (() => undefined) as any);
+  });
+  assert.equal(availability.purchaseEnabled, false);
+});
+
 test('gift card webhook signatures reject tampering and missing secrets', () => {
   const secret = 'test-gift-card-secret';
   const body = JSON.stringify({ checkoutId: 'chk1', status: 'paid' });

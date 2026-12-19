@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { AvatarImage } from '../common/AvatarImage';
 import {
   ShieldCheck,
   UserCheck,
@@ -429,7 +430,7 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
                     <div className="flex items-center space-x-3 w-full sm:w-auto">
                       <div className="w-10 h-10 rounded-full overflow-hidden border border-[#B68A4C] bg-[#2D2D2D] text-white flex items-center justify-center font-bold text-sm shrink-0">
                         {staff.avatar ? (
-                          <img src={staff.avatar} alt={staff.name} className="w-full h-full object-cover" />
+                          <AvatarImage src={staff.avatar} alt={staff.name} className="w-full h-full object-cover" />
                         ) : (
                           staff.name.charAt(0)
                         )}
@@ -480,7 +481,7 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center space-x-2.5 min-w-0">
                       <div className="w-9 h-9 rounded-full overflow-hidden border border-[#B68A4C] bg-[#2D2D2D] text-white flex items-center justify-center font-bold text-xs shrink-0">
-                        {st.avatar ? <img src={st.avatar} alt={st.name} className="w-full h-full object-cover" /> : st.name.charAt(0)}
+                        {st.avatar ? <AvatarImage src={st.avatar} alt={st.name} className="w-full h-full object-cover" /> : st.name.charAt(0)}
                       </div>
                       <div className="min-w-0">
                         <h5 className="font-serif font-bold text-xs text-[#2D2D2D]">{st.name}</h5>

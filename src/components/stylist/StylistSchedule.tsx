@@ -7,6 +7,7 @@ import {
   WEEKDAYS,
 } from '../../lib/stylistAvailability';
 import { isValidAvatarUrl, uploadAvatar, validateAvatarFile } from '../../lib/avatarUpload';
+import { AvatarImage } from '../common/AvatarImage';
 
 interface StylistScheduleProps {
   stylist: Stylist;
@@ -231,7 +232,7 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
           
           <div className="flex items-center space-x-3 sm:space-x-4">
             <div className="relative group cursor-pointer" onClick={handleOpenEdit} title="Click to edit profile photo">
-              <img
+              <AvatarImage
                 src={currentStylist.avatar}
                 alt={currentStylist.name}
                 className="w-14 h-14 sm:w-16 sm:h-16 rounded-full object-cover border-2 border-[#B68A4C] shadow-sm group-hover:opacity-85 transition-opacity"
@@ -496,14 +497,22 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
                       className="relative group cursor-pointer"
                       title="Click to select image file"
                     >
+                      {avatarPreview ? (
                       <img
-                        src={avatarPreview || editAvatar}
+                        src={avatarPreview}
                         alt="Preview"
                         className="w-14 h-14 rounded-full object-cover border-2 border-[#B68A4C] shrink-0 shadow-xs"
                         onError={(e) => {
                           (e.target as HTMLElement).setAttribute('src', 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&q=80&w=250');
                         }}
                       />
+                      ) : (
+                      <AvatarImage
+                        src={editAvatar}
+                        alt="Preview"
+                        className="w-14 h-14 rounded-full object-cover border-2 border-[#B68A4C] shrink-0 shadow-xs"
+                      />
+                      )}
                       <div className="absolute inset-0 bg-black/50 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
                         <Camera className="w-4 h-4 text-white" />
                       </div>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { LoyaltyReward, GiftCard } from '../../types';
 import { Crown, Sparkles, Gift, Check, ArrowRight } from 'lucide-react';
 import { loyaltyProgress, type LoyaltyTier } from '../../lib/loyaltyPolicy';
@@ -28,6 +28,8 @@ export const LoyaltyGiftCards: React.FC<LoyaltyGiftCardsProps> = ({
   const [recipient, setRecipient] = useState<string>('');
   const [isPurchased, setIsPurchased] = useState<boolean>(false);
   const [redeeming, setRedeeming] = useState<string | null>(null);
+  const [purchaseEnabled, setPurchaseEnabled] = useState(false);
+  const [purchaseReason, setPurchaseReason] = useState('Gift card purchasing is disabled until a payment processor is integrated.');
   const [rewardError, setRewardError] = useState<string | null>(null);
   const [rewardConfirmation, setRewardConfirmation] = useState<string | null>(null);
   const progress = loyaltyProgress(Math.max(lifetimePoints, loyaltyTier === 'Diamond' ? 1000 : loyaltyTier === 'Platinum' ? 500 : 0));
@@ -41,9 +43,26 @@ export const LoyaltyGiftCards: React.FC<LoyaltyGiftCardsProps> = ({
     finally { setRedeeming(null); }
   };
 
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/gift-cards/availability')
+      .then((response) => response.json())
+      .then((payload) => {
+        if (cancelled) return;
+        setPurchaseEnabled(Boolean(payload.purchaseEnabled));
+        if (typeof payload.reason === 'string' && payload.reason) setPurchaseReason(payload.reason);
+      })
+      .catch(() => {
+        if (!cancelled) setPurchaseEnabled(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const handleBuy = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!recipient.trim()) return;
+    if (!purchaseEnabled || !recipient.trim()) return;
     try {
       await onBuyGiftCard(gcAmount, recipient);
       setIsPurchased(true);
@@ -199,6 +218,9 @@ export const LoyaltyGiftCards: React.FC<LoyaltyGiftCardsProps> = ({
             <p className="text-xs text-[#2D2D2D]/70">
               Gift a loved one a luxury silk press, custom balayage, or protective braided styling session.
             </p>
+            {!purchaseEnabled && (
+              <p className="text-xs text-[#8B5E34] bg-[#F4F1EC] p-3 rounded-xl">{purchaseReason}</p>
+            )}
 
             <form onSubmit={handleBuy} className="space-y-4">
               <div>
@@ -235,7 +257,7 @@ export const LoyaltyGiftCards: React.FC<LoyaltyGiftCardsProps> = ({
 
               <button
                 type="submit"
-                disabled={isPurchased}
+                disabled={isPurchased || !purchaseEnabled}
                 className="w-full bg-[#B68A4C] hover:bg-[#8B5E34] text-[#FAF8F5] font-bold py-3.5 rounded-xl shadow-md transition-all text-xs flex items-center justify-center gap-2"
               >
                 {isPurchased ? (

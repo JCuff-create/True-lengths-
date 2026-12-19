@@ -1,5 +1,6 @@
 import React from 'react';
 import { UserRole, UserProfile } from '../../types';
+import { AvatarImage } from './AvatarImage';
 import { Sparkles, Crown, Scissors, User, Bell, ShieldCheck, LogOut } from 'lucide-react';
 
 interface HeaderProps {
@@ -175,7 +176,7 @@ export const Header: React.FC<HeaderProps> = ({
             <div className="relative">
               <div className="w-8 h-8 rounded-full overflow-hidden border border-[#B68A4C]/40 bg-[#8B5E34] text-white flex items-center justify-center font-bold text-xs shadow-xs group-hover:scale-105 transition-transform group-hover:border-[#8B5E34]">
                 {currentUser.avatar ? (
-                  <img src={currentUser.avatar} alt={currentUser.name} className="w-full h-full object-cover" />
+                  <AvatarImage src={currentUser.avatar} alt={currentUser.name} className="w-full h-full object-cover" />
                 ) : (
                   currentUser.name.charAt(0)
                 )}

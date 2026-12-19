@@ -67,8 +67,9 @@ export async function runLoyaltyChecks(testEnv, check) {
       await assertFails(updateDoc(doc(owner, 'loyaltyRewards/lp-foreign'), { pointsRequired: 1 }));
       await assertFails(setDoc(doc(owner, 'loyaltyRewards/lp-forged-salon'), { salonId: 'foreign-salon', pointsRequired: 1 }));
       await assertSucceeds(updateDoc(doc(owner, 'loyaltyRewards/lp-reward'), { pointsRequired: 100 }));
-      await assertSucceeds(updateDoc(doc(owner, 'users/lp-other-stylist'), { status: 'pending' }));
-      await assertSucceeds(updateDoc(doc(owner, 'users/lp-other-stylist'), { status: 'active' }));
+      await assertSucceeds(updateDoc(doc(owner, 'users/lp-other-stylist'), { name: 'Salon stylist' }));
+      await assertFails(updateDoc(doc(owner, 'users/lp-other-stylist'), { status: 'disabled' }));
+      await assertFails(updateDoc(doc(owner, 'users/lp-other-stylist'), { status: 'pending' }));
       await assertSucceeds(getDocs(query(collection(client('lp-stylist'), 'users'), where('salonId', '==', salonId), where('role', 'in', ['customer', 'stylist']))));
       await assertFails(getDoc(doc(client('lp-foreign-owner'), 'users/lp-customer')));
     });

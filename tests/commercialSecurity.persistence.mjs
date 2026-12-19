@@ -92,6 +92,7 @@ export async function runCommercialSecurityChecks(testEnv, check) {
     verifyToken,
     webhookSecret: WEBHOOK_SECRET,
     allowEmulatorPay: true,
+    purchaseEnabled: true,
   });
   app.post('/booking-links', enrollment.createBookingLink);
   app.post('/customer-invites', enrollment.createCustomerInvite);
@@ -286,6 +287,37 @@ export async function runCommercialSecurityChecks(testEnv, check) {
         body: otherRaw,
       });
       assert.equal(otherResponse.status, 409);
+    });
+
+    await check('production gift card checkout stays disabled without a processor', async () => {
+      const frozen = createGiftCardHandlers({
+        db,
+        verifyToken,
+        webhookSecret: WEBHOOK_SECRET,
+        allowEmulatorPay: false,
+        purchaseEnabled: false,
+      });
+      const frozenApp = express();
+      frozenApp.use(express.json());
+      frozenApp.get('/availability', frozen.availability);
+      frozenApp.post('/checkout', frozen.checkout);
+      const frozenServer = frozenApp.listen(0, '127.0.0.1');
+      await new Promise((resolve) => frozenServer.once('listening', resolve));
+      const frozenBase = `http://127.0.0.1:${frozenServer.address().port}`;
+      try {
+        const availability = await fetch(`${frozenBase}/availability`).then((response) => response.json());
+        assert.equal(availability.purchaseEnabled, false);
+        const checkoutResponse = await fetch(`${frozenBase}/checkout`, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer salon-a-customer', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ amount: 100, recipientName: 'Blocked', currency: 'USD' }),
+        });
+        assert.equal(checkoutResponse.status, 503);
+        const pending = await db.collection('giftCardPayments').where('recipientName', '==', 'Blocked').get();
+        assert.equal(pending.size, 0);
+      } finally {
+        frozenServer.close();
+      }
     });
 
     await check('promotional gift cards require an owner and write an audit record', async () => {

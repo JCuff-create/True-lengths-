@@ -178,6 +178,12 @@ service cloud.firestore {
             .hasAny(['loyaltyPoints', 'loyaltyTier', 'loyaltyLifetimePoints', 'uid', 'id', 'email', 'salonId'])
           && request.resource.data.role in ['customer', 'stylist', 'owner']
           && request.resource.data.status in ['active', 'pending', 'disabled']
+          && (
+            request.resource.data.status == resource.data.status
+            || (resource.data.role == 'stylist'
+                && resource.data.status == 'pending'
+                && request.resource.data.status == 'active')
+          )
           && (resource.data.role == 'owner') == (request.resource.data.role == 'owner'))
         || (isSelf(userId) && safePersonalUpdate());
 

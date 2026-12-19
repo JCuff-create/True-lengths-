@@ -132,11 +132,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setLoading(false);
         return;
       }
+      void user.getIdToken(true).catch(async (err: { code?: string }) => {
+        if (err?.code === 'auth/user-disabled' || err?.code === 'auth/user-token-expired' || err?.code === 'auth/id-token-revoked') {
+          setAuthError('This account is disabled.');
+          await firebaseSignOut(auth);
+        }
+      });
       stopProfile = onSnapshot(
         doc(db, 'users', user.uid),
         async (docSnap) => {
           if (docSnap.exists()) {
-            setUserProfile(mapUserDoc(user.uid, user.email || '', docSnap.data() as Record<string, unknown>));
+            const profile = mapUserDoc(user.uid, user.email || '', docSnap.data() as Record<string, unknown>);
+            setUserProfile(profile);
+            if (profile.status === 'disabled') {
+              setAuthError('This account is disabled.');
+            }
             setLoading(false);
             return;
           }
@@ -236,6 +246,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       if (err.code === 'auth/operation-not-allowed') {
         cleanMsg = 'Email/password sign-in is not enabled for this Firebase project.';
+      }
+      if (err.code === 'auth/user-disabled') {
+        cleanMsg = 'This account is disabled.';
       }
       setAuthError(cleanMsg);
       setLoading(false);
@@ -515,17 +528,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   };
 
-  const disableUserAccount = async (targetUid: string) => {
-    if (!userProfile || userProfile.role !== 'owner' || userProfile.status !== 'active') {
+  const changeAccountAccess = async (targetUid: string, action: 'disable' | 'reactivate') => {
+    if (!userProfile || userProfile.role !== 'owner' || userProfile.status !== 'active' || !firebaseUser) {
       throw new Error('Unauthorized: Only the salon owner can modify user status.');
     }
     if (targetUid === userProfile.uid || targetUid === userProfile.id) {
-      throw new Error('Owners cannot disable their own account.');
+      throw new Error('Owners cannot change their own account access.');
     }
-    await updateDoc(doc(db, 'users', targetUid), {
-      status: 'disabled',
-      updatedAt: serverTimestamp(),
+    const response = await fetch(`/api/admin/users/${encodeURIComponent(targetUid)}/${action}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${await firebaseUser.getIdToken(true)}`,
+        'Content-Type': 'application/json',
+      },
     });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || 'Unable to update account access.');
+  };
+
+  const disableUserAccount = async (targetUid: string) => {
+    await changeAccountAccess(targetUid, 'disable');
   };
 
   const requireOwner = () => {
@@ -544,60 +566,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const disableStylistAccount = async (targetUid: string) => {
     requireOwner();
-    const stylist = getStylistProfile(targetUid);
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'users', targetUid), {
-      status: 'disabled',
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'stylists', targetUid), {
-      active: false,
-      updatedAt: serverTimestamp(),
-    }, { merge: true });
-    batch.set(doc(db, 'publicStylists', targetUid), {
-      id: targetUid,
-      name: stylist.name,
-      salonId: stylist.salonId || userProfile?.salonId || '',
-      active: false,
-      updatedAt: serverTimestamp(),
-    }, { merge: true });
-    await batch.commit();
+    getStylistProfile(targetUid);
+    await changeAccountAccess(targetUid, 'disable');
   };
 
   const reactivateStylistAccount = async (targetUid: string) => {
     requireOwner();
-    const stylist = getStylistProfile(targetUid);
-    const directoryRef = doc(db, 'stylists', targetUid);
-    const directorySnapshot = await getDoc(directoryRef);
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'users', targetUid), {
-      status: 'active',
-      updatedAt: serverTimestamp(),
-    });
-    const salonId = stylist.salonId || userProfile?.salonId || '';
-    if (!salonId) throw new Error('Salon membership is required before reactivating a stylist.');
-    const directory = {
-      id: targetUid,
-      name: stylist.name,
-      avatar: stylist.avatar || '',
-      salonId,
-      active: true,
-      ...(!directorySnapshot.exists() ? {
-        roleTitle: 'Stylist',
-        bio: 'True Lengths salon stylist',
-        rating: 5,
-        totalReviews: 0,
-        specialties: [],
-        commissionRate: 0.5,
-      } : directorySnapshot.data()),
-      updatedAt: serverTimestamp(),
-    };
-    batch.set(directoryRef, directory, { merge: true });
-    batch.set(doc(db, 'publicStylists', targetUid), {
-      ...toPublicStylist({ ...directory, id: targetUid, salonId }),
-      updatedAt: serverTimestamp(),
-    }, { merge: true });
-    await batch.commit();
+    getStylistProfile(targetUid);
+    await changeAccountAccess(targetUid, 'reactivate');
   };
 
   const permanentlyRemoveStylist = async (targetUid: string, confirmationEmail: string) => {

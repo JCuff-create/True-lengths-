@@ -44,3 +44,9 @@ jobs:
 
       - name: Firestore security rules tests
         run: npm run test:rules
+
+      - name: Storage security rules tests
+        run: npm run test:storage
+
+      - name: Auth disable and session tests
+        run: npm run test:auth

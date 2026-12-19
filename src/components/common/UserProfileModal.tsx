@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { UserProfile } from '../../types';
 import { X, User, Check, Camera, Sparkles, Mail, Award, LoaderCircle } from 'lucide-react';
 import { isValidAvatarUrl, uploadAvatar, validateAvatarFile } from '../../lib/avatarUpload';
+import { AvatarImage } from './AvatarImage';
 
 interface UserProfileModalProps {
   isOpen: boolean;
@@ -171,8 +172,10 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
               <div className="bg-[#F4F1EC] p-4 rounded-2xl border border-[#B68A4C]/20 flex flex-col sm:flex-row items-center gap-4">
                 <div className="relative group">
                   <div className="w-20 h-20 rounded-full border-2 border-[#B68A4C] overflow-hidden bg-[#2D2D2D] shadow-md flex items-center justify-center text-white font-bold text-2xl">
-                    {avatarPreview || editAvatar ? (
-                      <img src={avatarPreview || editAvatar} alt={editName} className="w-full h-full object-cover" />
+                    {avatarPreview ? (
+                      <img src={avatarPreview} alt={editName} className="w-full h-full object-cover" />
+                    ) : editAvatar ? (
+                      <AvatarImage src={editAvatar} alt={editName} className="w-full h-full object-cover" />
                     ) : (
                       editName.charAt(0) || 'C'
                     )}

@@ -1,6 +1,5 @@
 import express from 'express';
 import path from 'path';
-import { randomUUID } from 'crypto';
 import { config as loadEnv } from 'dotenv';
 import { assistantConfiguration, createAssistantHandler } from './src/server/assistant';
 import { GoogleGenAI, type GenerateContentParameters } from '@google/genai';
@@ -12,7 +11,7 @@ import { getStorage as getAdminStorage } from 'firebase-admin/storage';
 import firebaseConfigJson from './firebase-applet-config.json';
 import { canUploadAvatar } from './src/server/avatarAuthorization';
 import { avatarBytesMatchDeclaredType } from './src/server/avatarImage';
-import { createRateLimit } from './src/server/rateLimit';
+import { createRateLimit, useDistributedRateLimitStore } from './src/server/rateLimit';
 import { createMarketingHandler, createMarketingCopyHandler } from './src/server/marketing';
 import { createAiAccess, aiLimits } from './src/server/aiAccess';
 import { createLoyaltyHandler } from './src/server/loyalty';
@@ -20,11 +19,20 @@ import { createNotificationHandler } from './src/server/notifications';
 import { createEnrollmentHandlers } from './src/server/enrollment';
 import { createGiftCardHandlers } from './src/server/giftCards';
 import { createPublicStylistHandler } from './src/server/publicStylists';
+import { assertActiveSession, createAccountAccessHandlers } from './src/server/accountAccess';
+import {
+  createAvatarReadHandler,
+  privateAvatarApiUrl,
+  privateAvatarPath,
+  publicStylistAvatarPath,
+  storageMediaUrl,
+} from './src/server/avatarAccess';
 
 // Runtime-injected values take precedence; Cursor/local development can use either file.
 loadEnv({ path: ['.env.local', '.env'], quiet: true });
 
 const app = express();
+app.set('trust proxy', 1);
 // Cloud Run injects PORT (typically 8080). Local / AI Studio default to 3000.
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
@@ -38,18 +46,25 @@ app.use(express.json({
   },
 }));
 
+const loopbackFirestore = /^(127\.0\.0\.1|localhost):\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST || '');
 const adminApp = getAdminApps().length
   ? getAdminApps()[0]
-  : initializeAdminApp({
-      credential: applicationDefault(),
-      projectId: firebaseConfigJson.projectId,
-      storageBucket: firebaseConfigJson.storageBucket,
-    });
+  : initializeAdminApp(loopbackFirestore
+    ? {
+        projectId: process.env.GCLOUD_PROJECT || 'demo-truelengths-e2e',
+        storageBucket: firebaseConfigJson.storageBucket,
+      }
+    : {
+        credential: applicationDefault(),
+        projectId: firebaseConfigJson.projectId,
+        storageBucket: firebaseConfigJson.storageBucket,
+      });
 const adminAuth = getAdminAuth(adminApp);
 const adminDb = firebaseConfigJson.firestoreDatabaseId
   ? getAdminFirestore(adminApp, firebaseConfigJson.firestoreDatabaseId)
   : getAdminFirestore(adminApp);
 const adminBucket = getAdminStorage(adminApp).bucket(firebaseConfigJson.storageBucket);
+useDistributedRateLimitStore(adminDb);
 
 const loyaltyOptions = { db: adminDb, verifyToken: (token: string) => adminAuth.verifyIdToken(token, true) };
 app.post('/api/notifications/send', createRateLimit({ route: 'notifications', max: 30, windowMs: 60_000 }), createNotificationHandler(loyaltyOptions));
@@ -64,13 +79,33 @@ const giftCards = createGiftCardHandlers({
   ...loyaltyOptions,
   webhookSecret: giftCardWebhookSecret,
   allowEmulatorPay: loopbackEmulator,
+  purchaseEnabled: loopbackEmulator,
+});
+const accountAccess = createAccountAccessHandlers({
+  db: adminDb,
+  auth: adminAuth,
+  verifyToken: (token) => adminAuth.verifyIdToken(token, true),
+  onDisabled: async (uid, role) => {
+    if (role === 'stylist') {
+      await adminBucket.file(publicStylistAvatarPath(uid)).delete({ ignoreNotFound: true });
+    }
+  },
+  onReactivated: async (uid, role) => {
+    if (role !== 'stylist') return;
+    const source = adminBucket.file(privateAvatarPath(uid));
+    const [exists] = await source.exists();
+    if (exists) await source.copy(adminBucket.file(publicStylistAvatarPath(uid)));
+  },
 });
 app.post('/api/enrollment/booking-links', createRateLimit({ route: 'enrollment-link', max: 10, windowMs: 60_000 }), enrollment.createBookingLink);
 app.post('/api/enrollment/customer-invites', createRateLimit({ route: 'enrollment-invite', max: 10, windowMs: 60_000 }), enrollment.createCustomerInvite);
 app.get('/api/enrollment/links/:linkId', createRateLimit({ route: 'enrollment-read', max: 30, windowMs: 60_000 }), enrollment.readBookingLink);
 app.post('/api/enrollment/customer', createRateLimit({ route: 'enrollment-customer', max: 10, windowMs: 60_000 }), enrollment.registerCustomer);
 app.get('/api/public/stylists', createRateLimit({ route: 'public-stylists', max: 60, windowMs: 60_000 }), createPublicStylistHandler(adminDb));
+app.get('/api/gift-cards/availability', createRateLimit({ route: 'gift-availability', max: 30, windowMs: 60_000 }), giftCards.availability);
 app.post('/api/gift-cards/checkout', createRateLimit({ route: 'gift-checkout', max: 10, windowMs: 60_000 }), giftCards.checkout);
+app.post('/api/admin/users/:uid/disable', createRateLimit({ route: 'account-disable', max: 10, windowMs: 60_000 }), accountAccess.disableAccount);
+app.post('/api/admin/users/:uid/reactivate', createRateLimit({ route: 'account-reactivate', max: 10, windowMs: 60_000 }), accountAccess.reactivateAccount);
 app.post('/api/gift-cards/webhook', createRateLimit({ route: 'gift-webhook', max: 30, windowMs: 60_000 }), giftCards.webhook);
 app.post('/api/gift-cards/emulator-pay', createRateLimit({ route: 'gift-emulator-pay', max: 10, windowMs: 60_000 }), giftCards.emulatorPay);
 app.post('/api/gift-cards/promotional', createRateLimit({ route: 'gift-promo', max: 10, windowMs: 60_000 }), giftCards.promotional);
@@ -113,6 +148,8 @@ app.post(
       }
 
       const decoded = await adminAuth.verifyIdToken(token, true);
+      const session = await assertActiveSession(adminDb, adminAuth, decoded.uid);
+      if (session.ok === false) return res.status(session.status).json({ error: session.error });
       const targetUid = String(req.params.targetUid || '').trim();
       if (!ACCOUNT_ID_PATTERN.test(decoded.uid) || !ACCOUNT_ID_PATTERN.test(targetUid)) {
         return res.status(400).json({ error: 'A valid profile is required.' });
@@ -129,19 +166,24 @@ app.post(
         return res.status(403).json({ error: 'You do not have permission to update this profile picture.' });
       }
 
-      const objectPath = `users/${targetUid}/avatar`;
-      const downloadToken = randomUUID();
+      const objectPath = privateAvatarPath(targetUid);
       await adminBucket.file(objectPath).save(image, {
         resumable: false,
         metadata: {
           contentType,
-          cacheControl: 'public,max-age=300',
-          metadata: { firebaseStorageDownloadTokens: downloadToken },
+          cacheControl: 'private,max-age=60',
         },
       });
-
-      const encodedPath = encodeURIComponent(objectPath);
-      const avatar = `https://firebasestorage.googleapis.com/v0/b/${adminBucket.name}/o/${encodedPath}?alt=media&token=${downloadToken}`;
+      const targetIsPublicStylist = target?.role === 'stylist' && target?.status === 'active';
+      if (targetIsPublicStylist) {
+        await adminBucket.file(publicStylistAvatarPath(targetUid)).save(image, {
+          resumable: false,
+          metadata: { contentType, cacheControl: 'public,max-age=300' },
+        });
+      }
+      const avatar = targetIsPublicStylist
+        ? storageMediaUrl(adminBucket.name, publicStylistAvatarPath(targetUid), process.env.FIREBASE_STORAGE_EMULATOR_HOST)
+        : privateAvatarApiUrl(req, targetUid);
       return res.json({ ok: true, avatar });
     } catch (error: any) {
       console.error('Avatar upload failed');
@@ -151,6 +193,26 @@ app.post(
       return res.status(500).json({ error: 'Profile picture upload failed. Please retry.' });
     }
   }
+);
+
+async function readStoredAvatar(objectPath: string) {
+  const file = adminBucket.file(objectPath);
+  const [exists] = await file.exists();
+  if (!exists) return null;
+  const [bytes] = await file.download();
+  const [metadata] = await file.getMetadata();
+  return { bytes, contentType: String(metadata.contentType || 'image/jpeg') };
+}
+
+app.get(
+  '/api/avatars/:uid',
+  createRateLimit({ route: 'avatar-read', max: 60, windowMs: 60_000 }),
+  createAvatarReadHandler({
+    db: adminDb,
+    verifyToken: (token) => adminAuth.verifyIdToken(token, true),
+    readPrivateAvatar: (uid) => readStoredAvatar(privateAvatarPath(uid)),
+    readPublicStylistAvatar: (uid) => readStoredAvatar(publicStylistAvatarPath(uid)),
+  })
 );
 
 // Permanent removal must run on the trusted server: client SDKs cannot delete
@@ -201,6 +263,8 @@ app.post('/api/admin/stylists/permanent-remove', createRateLimit({ route: 'styli
     await safetyBatch.commit();
 
     try {
+      await adminAuth.updateUser(targetUid, { disabled: true });
+      await adminAuth.revokeRefreshTokens(targetUid);
       await adminAuth.deleteUser(targetUid);
     } catch (error: any) {
       // Make retries safe if Auth deletion succeeded but Firestore cleanup did not.

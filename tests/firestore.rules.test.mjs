@@ -10,6 +10,7 @@ import { runAiSecurityChecks } from './aiSecurity.persistence.mjs';
 import { runLoyaltyChecks } from './loyalty.persistence.mjs';
 import { runNotificationChecks } from './notifications.persistence.mjs';
 import { runCommercialSecurityChecks } from './commercialSecurity.persistence.mjs';
+import { runLaunchBlockerChecks } from './launchBlockers.persistence.mjs';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import assert from 'node:assert/strict';
@@ -540,22 +541,23 @@ async function main() {
   await check('owner can approve stylist', async () => {
     await assertSucceeds(updateDoc(doc(owner(), 'users/pending1'), { status: 'active' }));
   });
-  await check('owner can disable stylist and hide booking directory record', async () => {
-    const db = owner();
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'users/stylist1'), { status: 'disabled' });
-    batch.update(doc(db, 'stylists/stylist1'), { active: false });
-    await assertSucceeds(batch.commit());
+  await check('owner cannot disable or reactivate accounts from the client SDK', async () => {
+    await assertFails(updateDoc(doc(owner(), 'users/stylist1'), { status: 'disabled' }));
+    await assertFails(updateDoc(doc(owner(), 'users/customer1'), { status: 'disabled' }));
   });
   await check('disabled stylist loses operational access', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await updateDoc(doc(context.firestore(), 'users/stylist1'), { status: 'disabled' });
+      await updateDoc(doc(context.firestore(), 'stylists/stylist1'), { active: false });
+    });
     await assertFails(getDoc(doc(stylist(), 'appointments/apt1')));
+    await assertFails(updateDoc(doc(owner(), 'users/stylist1'), { status: 'active' }));
   });
-  await check('owner can reactivate stylist and booking directory record', async () => {
-    const db = owner();
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'users/stylist1'), { status: 'active' });
-    batch.update(doc(db, 'stylists/stylist1'), { active: true });
-    await assertSucceeds(batch.commit());
+  await check('admin-equivalent seed can restore stylist access for later checks', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await updateDoc(doc(context.firestore(), 'users/stylist1'), { status: 'active' });
+      await updateDoc(doc(context.firestore(), 'stylists/stylist1'), { active: true });
+    });
   });
   await check('owner can permanently remove stylist Firestore profiles', async () => {
     const db = owner();
@@ -767,6 +769,7 @@ async function main() {
   await runLoyaltyChecks(testEnv, check);
   await runNotificationChecks(testEnv, check);
   await runCommercialSecurityChecks(testEnv, check);
+  await runLaunchBlockerChecks(testEnv, check);
 
   console.log(`\n${passed} passed, ${failed} failed`);
   await testEnv.cleanup();

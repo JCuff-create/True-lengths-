@@ -12,6 +12,7 @@ type Options = {
   verifyToken: (token: string) => Promise<{ uid: string }>;
   webhookSecret?: string;
   allowEmulatorPay?: boolean;
+  purchaseEnabled?: boolean;
 };
 
 function bearer(header?: string) {
@@ -69,7 +70,20 @@ async function issueGiftCard(options: Options, input: {
 }
 
 export function createGiftCardHandlers(options: Options) {
+  const availability: RequestHandler = async (_req, res) => {
+    const purchaseEnabled = Boolean(options.purchaseEnabled && options.allowEmulatorPay);
+    return res.json({
+      purchaseEnabled,
+      reason: purchaseEnabled
+        ? 'Emulator checkout is available for local testing only.'
+        : 'Gift card purchasing is disabled until a payment processor is integrated.',
+    });
+  };
+
   const checkout: RequestHandler = async (req, res) => {
+    if (!options.purchaseEnabled || !options.allowEmulatorPay) {
+      return res.status(503).json({ error: 'Gift card purchasing is disabled until a payment processor is integrated.' });
+    }
     const token = bearer(req.header('authorization'));
     if (!token) return res.status(401).json({ error: 'Sign in to purchase a gift card.' });
     let uid: string;
@@ -243,5 +257,5 @@ export function createGiftCardHandlers(options: Options) {
     return res.json({ ok: true, ...issued });
   };
 
-  return { checkout, webhook, emulatorPay, promotional };
+  return { availability, checkout, webhook, emulatorPay, promotional };
 }

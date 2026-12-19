@@ -517,6 +517,10 @@ function SalonAppContent() {
       return;
     }
     try {
+      const availability = await fetch('/api/gift-cards/availability').then((response) => response.json()).catch(() => ({}));
+      if (!availability.purchaseEnabled) {
+        throw new Error(availability.reason || 'Gift card purchasing is disabled until a payment processor is integrated.');
+      }
       const token = await firebaseUser.getIdToken();
       const checkoutResponse = await fetch('/api/gift-cards/checkout', {
         method: 'POST',
