@@ -1,6 +1,6 @@
 /**
  * Auth disable, refresh-token revocation, and cross-salon denial.
- * Requires loopback Auth and Firestore emulators.
+ * Requires loopback Auth and Firestore emulators and genuine Auth ID tokens.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -16,11 +16,30 @@ assert.match(process.env.FIREBASE_AUTH_EMULATOR_HOST || '', /^(127\.0\.0\.1|loca
 const appAdmin = initializeApp({ projectId: 'demo-truelengths-auth' }, `auth-${randomUUID()}`);
 const auth = getAuth(appAdmin);
 const db = getFirestore(appAdmin);
+const password = 'password123';
 
-const owner = await auth.createUser({ email: `owner-${randomUUID()}@example.com`, password: 'password123' });
-const stylist = await auth.createUser({ email: `stylist-${randomUUID()}@example.com`, password: 'password123' });
-const otherOwner = await auth.createUser({ email: `owner-b-${randomUUID()}@example.com`, password: 'password123' });
-const customer = await auth.createUser({ email: `customer-${randomUUID()}@example.com`, password: 'password123' });
+async function idToken(email) {
+  const response = await fetch(
+    `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=demo-key`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password, returnSecureToken: true }),
+    }
+  );
+  const payload = await response.json();
+  if (!payload.idToken) throw new Error(`Unable to sign in ${email}`);
+  return payload.idToken;
+}
+
+const ownerEmail = `owner-${randomUUID()}@example.com`;
+const stylistEmail = `stylist-${randomUUID()}@example.com`;
+const otherOwnerEmail = `owner-b-${randomUUID()}@example.com`;
+const customerEmail = `customer-${randomUUID()}@example.com`;
+const owner = await auth.createUser({ email: ownerEmail, password, emailVerified: true });
+const stylist = await auth.createUser({ email: stylistEmail, password, emailVerified: true });
+const otherOwner = await auth.createUser({ email: otherOwnerEmail, password, emailVerified: true });
+const customer = await auth.createUser({ email: customerEmail, password, emailVerified: true });
 
 await db.doc(`users/${owner.uid}`).set({ uid: owner.uid, role: 'owner', status: 'active', salonId: 'salon-a', name: 'Owner A' });
 await db.doc(`users/${stylist.uid}`).set({ uid: stylist.uid, role: 'stylist', status: 'active', salonId: 'salon-a', name: 'Stylist A' });
@@ -30,17 +49,14 @@ await db.doc(`stylists/${stylist.uid}`).set({ id: stylist.uid, salonId: 'salon-a
 await db.doc(`publicStylists/${stylist.uid}`).set({ id: stylist.uid, salonId: 'salon-a', active: true, name: 'Stylist A' });
 
 const tokens = {
-  [owner.uid]: { uid: owner.uid },
-  [otherOwner.uid]: { uid: otherOwner.uid },
-  [customer.uid]: { uid: customer.uid },
+  [owner.uid]: await idToken(ownerEmail),
+  [otherOwner.uid]: await idToken(otherOwnerEmail),
+  [customer.uid]: await idToken(customerEmail),
 };
 const handlers = createAccountAccessHandlers({
   db,
   auth,
-  verifyToken: async (token) => {
-    if (!tokens[token]) throw new Error('invalid');
-    return tokens[token];
-  },
+  verifyToken: (token) => auth.verifyIdToken(token, true),
 });
 
 const serverApp = express();
@@ -54,7 +70,7 @@ const base = `http://127.0.0.1:${server.address().port}`;
 async function post(path, uid) {
   return fetch(base + path, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${uid}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${tokens[uid]}`, 'Content-Type': 'application/json' },
   });
 }
 

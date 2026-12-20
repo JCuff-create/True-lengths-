@@ -1,11 +1,13 @@
 import type { RequestHandler } from 'express';
 import type { Firestore } from 'firebase-admin/firestore';
 import { FieldValue } from 'firebase-admin/firestore';
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
+const IDEMPOTENCY = /^[A-Za-z0-9_-]{8,128}$/;
 const AMOUNTS = new Set([50, 100, 150, 250]);
 const CURRENCY = 'USD';
+const RETRY_WINDOW_MS = 30_000;
 
 type Options = {
   db: Firestore;
@@ -269,25 +271,72 @@ export function createGiftCardHandlers(options: Options) {
     }
     const cardId = String(req.body?.cardId || '').trim();
     const amount = Number(req.body?.amount);
+    const idempotencyKey = String(req.body?.idempotencyKey || req.header('idempotency-key') || '').trim();
     if (!ID.test(cardId) || !Number.isFinite(amount) || amount <= 0) {
       return res.status(400).json({ error: 'A gift card and a positive redemption amount are required.' });
+    }
+    if (idempotencyKey && !IDEMPOTENCY.test(idempotencyKey)) {
+      return res.status(400).json({ error: 'A valid redemption idempotency key is required when one is supplied.' });
     }
     if (req.body?.salonId != null) return res.status(400).json({ error: 'Salon ownership is resolved by the server.' });
     try {
       const result = await options.db.runTransaction(async (transaction) => {
         const cardRef = options.db.doc(`giftCards/${cardId}`);
-        const cardSnap = await transaction.get(cardRef);
+        const keyedId = idempotencyKey
+          ? createHash('sha256').update(`${cardId}:${uid}:${idempotencyKey}`).digest('hex')
+          : '';
+        const keyedRef = keyedId ? options.db.doc(`giftCardRedemptions/${keyedId}`) : null;
+        const [cardSnap, keyedSnap] = await Promise.all([
+          transaction.get(cardRef),
+          keyedRef ? transaction.get(keyedRef) : Promise.resolve(null),
+        ]);
         const card = cardSnap.data();
         if (!cardSnap.exists || card?.salonId !== actor.salonId) {
           throw Object.assign(new Error('Gift card not found in this salon.'), { status: 404 });
+        }
+        if (keyedSnap?.exists) {
+          const existing = keyedSnap.data() || {};
+          if (existing.cardId !== cardId || existing.actorUid !== uid || Number(existing.amount) !== amount) {
+            throw Object.assign(new Error('This redemption idempotency key was already used for a different request.'), { status: 409 });
+          }
+          return {
+            redemptionId: existing.redemptionId,
+            cardId,
+            previousBalance: existing.previousBalance,
+            currentBalance: existing.nextBalance,
+            replayed: true,
+          };
+        }
+        const last = card.lastRedemption && typeof card.lastRedemption === 'object' ? card.lastRedemption as Record<string, unknown> : null;
+        const lastAt = typeof last?.at === 'number' ? last.at : 0;
+        if (!idempotencyKey && last && last.actorUid === uid && Number(last.amount) === amount && Date.now() - lastAt <= RETRY_WINDOW_MS) {
+          return {
+            redemptionId: last.redemptionId,
+            cardId,
+            previousBalance: last.previousBalance,
+            currentBalance: last.nextBalance,
+            replayed: true,
+          };
         }
         const currentBalance = Number(card.currentBalance);
         if (!Number.isFinite(currentBalance) || amount > currentBalance) {
           throw Object.assign(new Error('This gift card does not have enough remaining balance.'), { status: 409 });
         }
         const nextBalance = Math.round((currentBalance - amount) * 100) / 100;
-        const redemptionId = randomUUID();
-        transaction.update(cardRef, { currentBalance: nextBalance, updatedAt: FieldValue.serverTimestamp() });
+        const redemptionId = keyedId || randomUUID();
+        const redeemedAt = Date.now();
+        transaction.update(cardRef, {
+          currentBalance: nextBalance,
+          lastRedemption: {
+            redemptionId,
+            actorUid: uid,
+            amount,
+            previousBalance: currentBalance,
+            nextBalance,
+            at: redeemedAt,
+          },
+          updatedAt: FieldValue.serverTimestamp(),
+        });
         transaction.create(options.db.doc(`giftCardRedemptions/${redemptionId}`), {
           redemptionId,
           cardId,
@@ -296,9 +345,10 @@ export function createGiftCardHandlers(options: Options) {
           amount,
           previousBalance: currentBalance,
           nextBalance,
+          idempotencyKey: idempotencyKey || null,
           createdAt: FieldValue.serverTimestamp(),
         });
-        return { redemptionId, cardId, previousBalance: currentBalance, currentBalance: nextBalance };
+        return { redemptionId, cardId, previousBalance: currentBalance, currentBalance: nextBalance, replayed: false };
       });
       return res.json({ ok: true, ...result });
     } catch (error: any) {
@@ -335,6 +385,9 @@ export function createGiftCardHandlers(options: Options) {
         const previousBalance = Number(card.currentBalance);
         if (!Number.isFinite(initialBalance) || nextBalance > initialBalance) {
           throw Object.assign(new Error('Gift card balances cannot exceed the issued amount.'), { status: 409 });
+        }
+        if (!Number.isFinite(previousBalance) || nextBalance > previousBalance) {
+          throw Object.assign(new Error('Gift card adjustments cannot increase a remaining balance.'), { status: 409 });
         }
         const auditId = randomUUID();
         transaction.update(cardRef, { currentBalance: nextBalance, updatedAt: FieldValue.serverTimestamp() });

@@ -11,8 +11,13 @@ export function useDistributedRateLimitStore(db: Firestore | null) {
   sharedStore = db;
 }
 
-function clientKey(req: { ip?: string; socket: { remoteAddress?: string } }, route: string): string {
-  return `${route}:${req.ip || req.socket.remoteAddress || 'unknown'}`;
+function clientIp(req: { ip?: string; socket: { remoteAddress?: string } }): string {
+  return req.ip || req.socket.remoteAddress || 'unknown';
+}
+
+function bearer(req: { header?: (name: string) => string | undefined; headers?: { authorization?: string } }): string | null {
+  const header = req.header?.('authorization') || req.headers?.authorization;
+  return header?.match(/^Bearer (\S+)$/)?.[1] || null;
 }
 
 function documentId(key: string) {
@@ -52,21 +57,52 @@ function consumeMemory(key: string, max: number, windowMs: number) {
   return { allowed: true, retryAfter: 0 };
 }
 
+async function consume(route: string, key: string, max: number, windowMs: number) {
+  return (await consumeShared(route, key, max, windowMs)) || consumeMemory(key, max, windowMs);
+}
+
+async function callerUid(
+  req: { header?: (name: string) => string | undefined; headers?: { authorization?: string } },
+  verifyToken?: (token: string) => Promise<{ uid: string }>
+): Promise<string | null> {
+  const token = bearer(req);
+  if (!token) return null;
+  if (verifyToken) {
+    try {
+      const decoded = await verifyToken(token);
+      return typeof decoded.uid === 'string' && decoded.uid ? decoded.uid : null;
+    } catch {
+      return null;
+    }
+  }
+  return createHash('sha256').update(token).digest('hex');
+}
+
 /** Shared Firestore throttle for multi-instance deploys; memory fallback for unit tests. */
 export function createRateLimit(options: {
   route: string;
   max: number;
   windowMs: number;
+  verifyToken?: (token: string) => Promise<{ uid: string }>;
 }): RequestHandler {
   return async (req, res, next) => {
     try {
-      const key = clientKey(req, options.route);
-      const result = (await consumeShared(options.route, key, options.max, options.windowMs))
-        || consumeMemory(key, options.max, options.windowMs);
-      if (!result.allowed) {
-        res.setHeader('Retry-After', String(result.retryAfter));
+      const ip = clientIp(req);
+      const uid = await callerUid(req, options.verifyToken);
+      const ipMax = uid ? Math.max(options.max * 20, options.max + 1) : options.max;
+      const ipResult = await consume(options.route, `${options.route}:ip:${ip}`, ipMax, options.windowMs);
+      if (!ipResult.allowed) {
+        res.setHeader('Retry-After', String(ipResult.retryAfter));
         res.status(429).json({ error: 'Too many requests. Please wait and try again.' });
         return;
+      }
+      if (uid) {
+        const accountResult = await consume(options.route, `${options.route}:uid:${uid}`, options.max, options.windowMs);
+        if (!accountResult.allowed) {
+          res.setHeader('Retry-After', String(accountResult.retryAfter));
+          res.status(429).json({ error: 'Too many requests. Please wait and try again.' });
+          return;
+        }
       }
       next();
     } catch {

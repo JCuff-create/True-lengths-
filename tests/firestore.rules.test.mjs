@@ -31,6 +31,7 @@ import {
   updateDoc,
   where,
   writeBatch,
+  Timestamp,
 } from 'firebase/firestore';
 
 const PROJECT_ID = 'demo-truelengths-rules';
@@ -193,6 +194,7 @@ async function seed() {
       salonId: 'truelengths-main',
       role: 'stylist',
       status: 'pending',
+      expiresAt: Timestamp.fromDate(new Date(Date.now() + 14 * 24 * 60 * 60 * 1000)),
     });
     await setDoc(doc(db, 'notifications/n1'), {
       id: 'n1',
@@ -211,7 +213,10 @@ async function seed() {
 }
 
 function authedDb(uid, email) {
-  return testEnv.authenticatedContext(uid, email ? { email } : undefined).firestore();
+  return testEnv.authenticatedContext(uid, {
+    email: email || `${uid}@example.com`,
+    email_verified: true,
+  }).firestore();
 }
 
 function unauthDb() {
@@ -614,6 +619,7 @@ async function main() {
         role: 'stylist',
         status: 'pending',
         salonId: 'truelengths-main',
+        expiresAt: Timestamp.fromDate(new Date(Date.now() + 14 * 24 * 60 * 60 * 1000)),
       })
     );
   });

@@ -49,17 +49,20 @@ export async function runCommercialSecurityChecks(testEnv, check) {
     salonId: 'salon-b',
     active: true,
   });
+  const futureExpiry = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
   await db.doc('salonEnrollmentLinks/BK-SALONA1').set({
     linkId: 'BK-SALONA1',
     salonId: 'salon-a',
     type: 'booking',
     status: 'active',
+    expiresAt: futureExpiry,
   });
   await db.doc('salonEnrollmentLinks/BK-SALONB1').set({
     linkId: 'BK-SALONB1',
     salonId: 'salon-b',
     type: 'booking',
     status: 'active',
+    expiresAt: futureExpiry,
   });
   await db.doc('salonEnrollmentLinks/CI-SALONA1').set({
     linkId: 'CI-SALONA1',
@@ -67,15 +70,16 @@ export async function runCommercialSecurityChecks(testEnv, check) {
     type: 'invite',
     email: 'invitee-a@example.com',
     status: 'active',
+    expiresAt: futureExpiry,
   });
 
   const tokens = {
-    ...Object.fromEntries(Object.keys(profiles).map((uid) => [uid, { uid, email: profiles[uid].email }])),
-    'new-a': { uid: 'new-a', email: 'newa@example.com' },
-    'new-b': { uid: 'new-b', email: 'newb@example.com' },
-    'invitee-a': { uid: 'invitee-a', email: 'invitee-a@example.com' },
-    'wrong-invitee': { uid: 'wrong-invitee', email: 'other@example.com' },
-    'legacy-customer': { uid: 'legacy-customer', email: 'legacy@example.com' },
+    ...Object.fromEntries(Object.keys(profiles).map((uid) => [uid, { uid, email: profiles[uid].email, email_verified: true }])),
+    'new-a': { uid: 'new-a', email: 'newa@example.com', email_verified: true },
+    'new-b': { uid: 'new-b', email: 'newb@example.com', email_verified: true },
+    'invitee-a': { uid: 'invitee-a', email: 'invitee-a@example.com', email_verified: true },
+    'wrong-invitee': { uid: 'wrong-invitee', email: 'other@example.com', email_verified: true },
+    'legacy-customer': { uid: 'legacy-customer', email: 'legacy@example.com', email_verified: true },
   };
   const verifyToken = async (token) => {
     if (!tokens[token]) throw new Error('Rejected fixture token');
@@ -131,7 +135,7 @@ export async function runCommercialSecurityChecks(testEnv, check) {
 
     await check('enrollment rejects forged salon membership and missing links', async () => {
       await db.doc('users/forged-a').delete().catch(() => undefined);
-      tokens['forged-a'] = { uid: 'forged-a', email: 'forged@example.com' };
+      tokens['forged-a'] = { uid: 'forged-a', email: 'forged@example.com', email_verified: true };
       const forged = await request('/enroll', {
         uid: 'forged-a',
         body: { enrollmentCode: 'BK-SALONA1', name: 'Forged', salonId: 'salon-b' },

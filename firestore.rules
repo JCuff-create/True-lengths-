@@ -121,24 +121,38 @@ service cloud.firestore {
         && validPersonalFields(data);
     }
 
+    function verifiedInviteEmail() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function inviteUnexpired() {
+      return resource.data.expiresAt is timestamp
+        && resource.data.expiresAt > request.time;
+    }
+
     function validConsumedStaffInvite() {
       let invite = getAfter(/databases/$(database)/documents/staffInvites/$(request.resource.data.inviteCode)).data;
-      return request.resource.data.inviteCode is string
+      return verifiedInviteEmail()
+        && request.resource.data.inviteCode is string
         && invite.inviteId == request.resource.data.inviteCode
         && invite.role == 'stylist'
         && invite.status == 'used'
         && invite.usedByUid == request.auth.uid
         && invite.email == request.auth.token.email
+        && invite.expiresAt is timestamp
+        && invite.expiresAt > request.time
         && request.resource.data.email == invite.email
         && request.resource.data.salonId == invite.salonId;
     }
 
     function canReadPendingInvite() {
-      return isSignedIn()
-        && request.auth.token.email is string
+      return verifiedInviteEmail()
         && resource.data.role == 'stylist'
         && resource.data.status == 'pending'
-        && resource.data.email == request.auth.token.email;
+        && resource.data.email == request.auth.token.email
+        && inviteUnexpired();
     }
 
     function canConsumePendingInvite() {
@@ -272,7 +286,17 @@ service cloud.firestore {
     match /publicStylists/{id} {
       allow get: if true;
       allow list: if explicitMemberSalon(resource.data);
-      allow create, update: if isStaffOrOwner() && publicStylistWrite();
+      allow create: if publicStylistWrite()
+        && (
+          (isActiveOwner() && request.resource.data.salonId == memberSalon())
+          || (isActiveStylist() && isSelf(id) && request.resource.data.salonId == memberSalon())
+        );
+      allow update: if publicStylistWrite()
+        && (
+          (isActiveOwner() && sameSalon(resource.data) && recordSalon(request.resource.data) == memberSalon())
+          || (isActiveStylist() && isSelf(id) && sameSalon(resource.data)
+            && recordSalon(request.resource.data) == memberSalon())
+        );
       allow delete: if isActiveOwner() && sameSalon(resource.data);
     }
 
@@ -319,8 +343,12 @@ service cloud.firestore {
       allow update: if (isActiveOwner()
           && sameSalon(resource.data)
           && recordSalon(request.resource.data) == memberSalon()
-          && !request.resource.data.diff(resource.data).affectedKeys()
-            .hasAny(['status', 'loyaltyAwardId', 'loyaltyPointsAwarded', 'completedAt']))
+          && request.resource.data.get('customerId', '') == resource.data.get('customerId', '')
+          && request.resource.data.get('stylistId', '') == resource.data.get('stylistId', '')
+          && request.resource.data.get('serviceId', '') == resource.data.get('serviceId', '')
+          && request.resource.data.get('price', null) == resource.data.get('price', null)
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['notes', 'reminderSent', 'updatedAt', 'customerName', 'customerPhone', 'customerAvatar']))
         || (isActiveStylist() && resource.data.stylistId == request.auth.uid
           && sameSalon(resource.data)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['notes', 'formulaId', 'reminderSent', 'updatedAt']))
@@ -453,7 +481,9 @@ service cloud.firestore {
         && request.resource.data.salonId == memberSalon()
         && request.resource.data.role == 'stylist'
         && request.resource.data.status == 'pending'
-        && request.resource.data.inviteId == inviteId;
+        && request.resource.data.inviteId == inviteId
+        && request.resource.data.expiresAt is timestamp
+        && request.resource.data.expiresAt > request.time;
       allow delete: if isActiveOwner() && sameSalon(resource.data);
       allow update: if (isActiveOwner() && sameSalon(resource.data)
           && recordSalon(request.resource.data) == memberSalon())

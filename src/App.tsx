@@ -334,7 +334,7 @@ function SalonAppContent() {
   const handleSendReminderNotification = useCallback(
     async (apt: Appointment) => {
       try {
-        await save('appointments', apt.id, { ...apt, reminderSent: true });
+        await updateDoc(doc(db, 'appointments', apt.id), { reminderSent: true, updatedAt: serverTimestamp() });
         await addNotification({
           title: 'Appointment Reminder',
           message: `Reminder: ${apt.serviceName} with ${apt.stylistName} on ${apt.date} at ${apt.time}.`,

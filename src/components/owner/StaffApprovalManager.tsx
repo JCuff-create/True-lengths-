@@ -39,6 +39,7 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
     createStaffInvite,
     createSalonBookingLink,
     createCustomerInvite,
+    revokeEnrollmentLink,
     revokeStaffInvite
   } = useAuth();
 
@@ -51,6 +52,7 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
   const [isCreatingInvite, setIsCreatingInvite] = useState(false);
   const [staffActionUid, setStaffActionUid] = useState<string | null>(null);
   const [bookingLink, setBookingLink] = useState<string | null>(null);
+  const [bookingLinkId, setBookingLinkId] = useState<string | null>(null);
   const [customerInviteEmail, setCustomerInviteEmail] = useState('');
   const [customerInviteLink, setCustomerInviteLink] = useState<string | null>(null);
 
@@ -256,7 +258,8 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
                     url.hash = '';
                     url.searchParams.set('salonLink', created.linkId);
                     setBookingLink(url.toString());
-                    showToast('Salon booking link created.');
+                    setBookingLinkId(created.linkId);
+                    showToast('Salon booking link created. It expires in 7 days and can be used once.');
                   } catch (err: any) {
                     alert(err.message);
                   }
@@ -267,7 +270,27 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
               </button>
             </div>
             {bookingLink && (
-              <p className="text-[11px] break-all text-[#2D2D2D]">{bookingLink}</p>
+              <div className="space-y-2">
+                <p className="text-[11px] break-all text-[#2D2D2D]">{bookingLink}</p>
+                {bookingLinkId && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await revokeEnrollmentLink(bookingLinkId);
+                        setBookingLink(null);
+                        setBookingLinkId(null);
+                        showToast('Salon booking link revoked.');
+                      } catch (err: any) {
+                        alert(err.message);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-xl border border-[#B68A4C]/40 text-[11px] font-bold text-[#8B5E34]"
+                  >
+                    Revoke booking link
+                  </button>
+                )}
+              </div>
             )}
             <form
               className="flex flex-col sm:flex-row gap-2"

@@ -20,6 +20,7 @@ import { createEnrollmentHandlers } from './src/server/enrollment';
 import { createGiftCardHandlers } from './src/server/giftCards';
 import { createPublicStylistHandler } from './src/server/publicStylists';
 import { createAppointmentHandlers } from './src/server/appointments';
+import { assertProductionRuntime, giftCardEmulatorPayEnabled, loopbackEmulatorHost } from './src/server/runtimeConfig';
 import { assertActiveSession, createAccountAccessHandlers } from './src/server/accountAccess';
 import {
   createAvatarReadHandler,
@@ -31,6 +32,7 @@ import {
 
 // Runtime-injected values take precedence; Cursor/local development can use either file.
 loadEnv({ path: ['.env.local', '.env'], quiet: true });
+assertProductionRuntime(process.env);
 
 const app = express();
 app.set('trust proxy', 1);
@@ -47,7 +49,7 @@ app.use(express.json({
   },
 }));
 
-const loopbackFirestore = /^(127\.0\.0\.1|localhost):\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST || '');
+const loopbackFirestore = loopbackEmulatorHost(process.env.FIRESTORE_EMULATOR_HOST);
 const adminApp = getAdminApps().length
   ? getAdminApps()[0]
   : initializeAdminApp(loopbackFirestore
@@ -67,20 +69,23 @@ const adminDb = firebaseConfigJson.firestoreDatabaseId
 const adminBucket = getAdminStorage(adminApp).bucket(firebaseConfigJson.storageBucket);
 useDistributedRateLimitStore(adminDb);
 
-const loyaltyOptions = { db: adminDb, verifyToken: (token: string) => adminAuth.verifyIdToken(token, true) };
-app.post('/api/notifications/send', createRateLimit({ route: 'notifications', max: 30, windowMs: 60_000 }), createNotificationHandler(loyaltyOptions));
-app.post('/api/loyalty/redeem', createRateLimit({ route: 'loyalty-redeem', max: 20, windowMs: 60_000 }), createLoyaltyHandler({ ...loyaltyOptions, operation: 'redeem' }));
-app.post('/api/loyalty/appointments/:appointmentId/status', createRateLimit({ route: 'loyalty-status', max: 30, windowMs: 60_000 }), createLoyaltyHandler({ ...loyaltyOptions, operation: 'status' }));
+const verifyIdToken = (token: string) => adminAuth.verifyIdToken(token, true);
+const loyaltyOptions = { db: adminDb, verifyToken: verifyIdToken };
+const rateLimit = (route: string, max: number, windowMs = 60_000) =>
+  createRateLimit({ route, max, windowMs, verifyToken: verifyIdToken });
+app.post('/api/notifications/send', rateLimit('notifications', 30), createNotificationHandler(loyaltyOptions));
+app.post('/api/loyalty/redeem', rateLimit('loyalty-redeem', 20), createLoyaltyHandler({ ...loyaltyOptions, operation: 'redeem' }));
+app.post('/api/loyalty/appointments/:appointmentId/status', rateLimit('loyalty-status', 30), createLoyaltyHandler({ ...loyaltyOptions, operation: 'status' }));
 
-const loopbackEmulator = /^(127\.0\.0\.1|localhost):\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST || '');
+const emulatorPayEnabled = giftCardEmulatorPayEnabled(process.env);
 const giftCardWebhookSecret = process.env.GIFT_CARD_WEBHOOK_SECRET
-  || (loopbackEmulator ? 'emulator-only-gift-card-webhook' : undefined);
+  || (emulatorPayEnabled ? 'emulator-only-gift-card-webhook' : undefined);
 const enrollment = createEnrollmentHandlers(loyaltyOptions);
 const giftCards = createGiftCardHandlers({
   ...loyaltyOptions,
   webhookSecret: giftCardWebhookSecret,
-  allowEmulatorPay: loopbackEmulator,
-  purchaseEnabled: loopbackEmulator,
+  allowEmulatorPay: emulatorPayEnabled,
+  purchaseEnabled: emulatorPayEnabled,
 });
 const accountAccess = createAccountAccessHandlers({
   db: adminDb,
@@ -98,26 +103,28 @@ const accountAccess = createAccountAccessHandlers({
     if (exists) await source.copy(adminBucket.file(publicStylistAvatarPath(uid)));
   },
 });
-app.post('/api/enrollment/booking-links', createRateLimit({ route: 'enrollment-link', max: 10, windowMs: 60_000 }), enrollment.createBookingLink);
-app.post('/api/enrollment/customer-invites', createRateLimit({ route: 'enrollment-invite', max: 10, windowMs: 60_000 }), enrollment.createCustomerInvite);
-app.get('/api/enrollment/links/:linkId', createRateLimit({ route: 'enrollment-read', max: 30, windowMs: 60_000 }), enrollment.readBookingLink);
-app.post('/api/enrollment/customer', createRateLimit({ route: 'enrollment-customer', max: 10, windowMs: 60_000 }), enrollment.registerCustomer);
-app.get('/api/public/stylists', createRateLimit({ route: 'public-stylists', max: 60, windowMs: 60_000 }), createPublicStylistHandler(adminDb));
-app.get('/api/gift-cards/availability', createRateLimit({ route: 'gift-availability', max: 30, windowMs: 60_000 }), giftCards.availability);
-app.post('/api/gift-cards/checkout', createRateLimit({ route: 'gift-checkout', max: 10, windowMs: 60_000 }), giftCards.checkout);
-app.post('/api/admin/users/:uid/disable', createRateLimit({ route: 'account-disable', max: 10, windowMs: 60_000 }), accountAccess.disableAccount);
-app.post('/api/admin/users/:uid/reactivate', createRateLimit({ route: 'account-reactivate', max: 10, windowMs: 60_000 }), accountAccess.reactivateAccount);
-app.post('/api/gift-cards/webhook', createRateLimit({ route: 'gift-webhook', max: 30, windowMs: 60_000 }), giftCards.webhook);
-app.post('/api/gift-cards/emulator-pay', createRateLimit({ route: 'gift-emulator-pay', max: 10, windowMs: 60_000 }), giftCards.emulatorPay);
-app.post('/api/gift-cards/promotional', createRateLimit({ route: 'gift-promo', max: 10, windowMs: 60_000 }), giftCards.promotional);
-app.post('/api/gift-cards/redeem', createRateLimit({ route: 'gift-redeem', max: 20, windowMs: 60_000 }), giftCards.redeem);
-app.post('/api/gift-cards/adjust', createRateLimit({ route: 'gift-adjust', max: 10, windowMs: 60_000 }), giftCards.adjust);
+app.post('/api/enrollment/booking-links', rateLimit('enrollment-link', 10), enrollment.createBookingLink);
+app.post('/api/enrollment/customer-invites', rateLimit('enrollment-invite', 10), enrollment.createCustomerInvite);
+app.get('/api/enrollment/links/:linkId', rateLimit('enrollment-read', 30), enrollment.readBookingLink);
+app.post('/api/enrollment/links/:linkId/revoke', rateLimit('enrollment-revoke', 10), enrollment.revokeEnrollmentLink);
+app.post('/api/enrollment/customer', rateLimit('enrollment-customer', 10), enrollment.registerCustomer);
+app.get('/api/public/stylists', rateLimit('public-stylists', 60), createPublicStylistHandler(adminDb));
+app.get('/api/gift-cards/availability', rateLimit('gift-availability', 30), giftCards.availability);
+app.post('/api/gift-cards/checkout', rateLimit('gift-checkout', 10), giftCards.checkout);
+app.post('/api/admin/users/:uid/disable', rateLimit('account-disable', 10), accountAccess.disableAccount);
+app.post('/api/admin/users/:uid/reactivate', rateLimit('account-reactivate', 10), accountAccess.reactivateAccount);
+app.post('/api/gift-cards/webhook', rateLimit('gift-webhook', 30), giftCards.webhook);
+app.post('/api/gift-cards/emulator-pay', rateLimit('gift-emulator-pay', 10), giftCards.emulatorPay);
+app.post('/api/gift-cards/promotional', rateLimit('gift-promo', 10), giftCards.promotional);
+app.post('/api/gift-cards/redeem', rateLimit('gift-redeem', 20), giftCards.redeem);
+app.post('/api/gift-cards/adjust', rateLimit('gift-adjust', 10), giftCards.adjust);
 const appointments = createAppointmentHandlers(loyaltyOptions);
-app.post('/api/appointments', createRateLimit({ route: 'appointments-book', max: 20, windowMs: 60_000 }), appointments.book);
+app.post('/api/appointments', rateLimit('appointments-book', 20), appointments.book);
+app.post('/api/appointments/:appointmentId', rateLimit('appointments-update', 20), appointments.update);
 
 for (const action of ['preview', 'send'] as const) {
-  app.post(`/api/marketing/${action}`, createRateLimit({ route: `marketing-${action}`, max: 10, windowMs: 60_000 }), createMarketingHandler({
-    db: adminDb, verifyToken: (token) => adminAuth.verifyIdToken(token, true), preview: action === 'preview',
+  app.post(`/api/marketing/${action}`, rateLimit(`marketing-${action}`, 10), createMarketingHandler({
+    db: adminDb, verifyToken: verifyIdToken, preview: action === 'preview',
   }));
 }
 
@@ -131,7 +138,7 @@ function bearerToken(authorizationHeader?: string) {
 // be authorized here and written with the Admin SDK.
 app.post(
   '/api/users/:targetUid/avatar',
-  createRateLimit({ route: 'avatar', max: 10, windowMs: 60_000 }),
+  rateLimit('avatar', 10),
   express.raw({ type: '*/*', limit: MAX_AVATAR_BYTES + 1 }),
   async (req, res) => {
     try {
@@ -211,10 +218,10 @@ async function readStoredAvatar(objectPath: string) {
 
 app.get(
   '/api/avatars/:uid',
-  createRateLimit({ route: 'avatar-read', max: 60, windowMs: 60_000 }),
+  rateLimit('avatar-read', 60),
   createAvatarReadHandler({
     db: adminDb,
-    verifyToken: (token) => adminAuth.verifyIdToken(token, true),
+    verifyToken: verifyIdToken,
     readPrivateAvatar: (uid) => readStoredAvatar(privateAvatarPath(uid)),
     readPublicStylistAvatar: (uid) => readStoredAvatar(publicStylistAvatarPath(uid)),
   })
@@ -222,7 +229,7 @@ app.get(
 
 // Permanent removal must run on the trusted server: client SDKs cannot delete
 // another Firebase Authentication user. Historical appointments are retained.
-app.post('/api/admin/stylists/permanent-remove', createRateLimit({ route: 'stylist-remove', max: 5, windowMs: 60_000 }), async (req, res) => {
+app.post('/api/admin/stylists/permanent-remove', rateLimit('stylist-remove', 5), async (req, res) => {
   try {
     const token = bearerToken(req.header('authorization'));
     if (!token) return res.status(401).json({ error: 'Owner authentication is required.' });
@@ -310,7 +317,7 @@ const assistantOptions = {
   model: aiConfig.model,
   generate: aiClient ? (request: GenerateContentParameters) => aiClient.models.generateContent(request) : null,
 };
-const aiAccess = createAiAccess({ db: adminDb, verifyToken: (token) => adminAuth.verifyIdToken(token, true), limits: aiLimits(process.env) });
+const aiAccess = createAiAccess({ db: adminDb, verifyToken: verifyIdToken, limits: aiLimits(process.env) });
 app.post('/api/ai/customer-assistant', createAssistantHandler('customer', { ...assistantOptions, access: aiAccess }));
 app.post('/api/ai/owner-assistant', createAssistantHandler('owner', { ...assistantOptions, access: aiAccess }));
 app.post('/api/marketing/copy', createMarketingCopyHandler({

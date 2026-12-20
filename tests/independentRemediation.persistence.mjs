@@ -38,6 +38,7 @@ export async function runIndependentRemediationChecks(testEnv, check) {
   });
   await db.doc('salonEnrollmentLinks/CI-REMEDIATE').set({
     linkId: 'CI-REMEDIATE', salonId: 'salon-a', type: 'invite', email: 'invitee@example.com', status: 'active',
+    expiresAt: new Date(Date.now() + 86400000).toISOString(),
   });
 
   const tokens = {
@@ -123,13 +124,15 @@ export async function runIndependentRemediationChecks(testEnv, check) {
       assert.equal(denied.status, 403);
       const missingReason = await request('/adjust', { uid: 'rm-owner', body: { cardId: 'rm-card', currentBalance: 100 } });
       assert.equal(missingReason.status, 400);
-      const adjusted = await request('/adjust', { uid: 'rm-owner', body: { cardId: 'rm-card', currentBalance: 80, reason: 'Documented goodwill credit' } });
+      const restored = await request('/adjust', { uid: 'rm-owner', body: { cardId: 'rm-card', currentBalance: 80, reason: 'Documented goodwill credit' } });
+      assert.equal(restored.status, 409);
+      const adjusted = await request('/adjust', { uid: 'rm-owner', body: { cardId: 'rm-card', currentBalance: 50, reason: 'Documented correction' } });
       assert.equal(adjusted.status, 200);
       const payload = await adjusted.json();
       const audit = (await db.doc(`giftCardAudit/${payload.auditId}`).get()).data();
       assert.equal(audit.action, 'balance_adjustment');
-      assert.equal(audit.reason, 'Documented goodwill credit');
-      assert.equal((await db.doc('giftCards/rm-card').get()).data().currentBalance, 80);
+      assert.equal(audit.reason, 'Documented correction');
+      assert.equal((await db.doc('giftCards/rm-card').get()).data().currentBalance, 50);
     });
     await check('IA-02 verified matching invite enrollment succeeds', async () => {
       const response = await request('/enroll', { uid: 'rm-invitee', body: { enrollmentCode: 'CI-REMEDIATE', name: 'Invitee' } });
@@ -139,6 +142,7 @@ export async function runIndependentRemediationChecks(testEnv, check) {
     await check('IA-02 unverified invite enrollment is rejected', async () => {
       await db.doc('salonEnrollmentLinks/CI-UNVERIFIED').set({
         linkId: 'CI-UNVERIFIED', salonId: 'salon-a', type: 'invite', email: 'invitee@example.com', status: 'active',
+        expiresAt: new Date(Date.now() + 86400000).toISOString(),
       });
       const response = await request('/enroll', { uid: 'rm-unverified', body: { enrollmentCode: 'CI-UNVERIFIED', name: 'Unverified' } });
       assert.equal(response.status, 403);

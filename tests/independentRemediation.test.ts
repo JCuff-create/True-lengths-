@@ -131,6 +131,7 @@ test('IA-02 invite enrollment rejects a missing token email', async () => {
     type: 'invite',
     email: 'invited@example.com',
     status: 'active',
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
   });
   const handlers = createEnrollmentHandlers({
     db: db as any,
@@ -156,6 +157,7 @@ test('IA-02 invite enrollment rejects an unverified matching email', async () =>
     type: 'invite',
     email: 'invited@example.com',
     status: 'active',
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
   });
   const handlers = createEnrollmentHandlers({
     db: db as any,

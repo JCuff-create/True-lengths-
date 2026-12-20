@@ -18,6 +18,8 @@ export const WelcomeAuthView: React.FC = () => {
     signIn,
     signUpCustomer,
     signUpStaff,
+    completeVerifiedSignup,
+    awaitingEmailVerification,
     requestPasswordReset,
     authError,
     clearError,
@@ -211,6 +213,29 @@ export const WelcomeAuthView: React.FC = () => {
               </span>
             )}
           </div>
+
+          {awaitingEmailVerification && (
+            <div className="bg-[#FAF8F5] border border-[#B68A4C]/30 text-[#2D2D2D] text-xs p-3 rounded-2xl space-y-2">
+              <p>Verify this email address, then finish creating the salon profile. Unverified accounts cannot join a salon or consume a staff invitation.</p>
+              <button
+                type="button"
+                onClick={async () => {
+                  setIsSubmitting(true);
+                  clearError();
+                  try {
+                    await completeVerifiedSignup();
+                  } catch (err) {
+                    console.error('Verified signup completion error:', err);
+                  } finally {
+                    setIsSubmitting(false);
+                  }
+                }}
+                className="w-full py-2 rounded-xl bg-[#2D2D2D] text-[#B68A4C] text-xs font-bold"
+              >
+                I verified my email
+              </button>
+            </div>
+          )}
 
           {/* Error Banner */}
           {authError && (

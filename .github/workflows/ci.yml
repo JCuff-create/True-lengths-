@@ -8,6 +8,9 @@ on:
       - 'cursor/**'
       - 'security/**'
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -55,7 +58,7 @@ jobs:
         run: npm run test:security
 
       - name: Independent audit remediation tests
-        run: node --import tsx --test tests/independentRemediation.test.ts
+        run: node --import tsx --test tests/independentRemediation.test.ts tests/secondIndependentAudit.unit.test.ts tests/pilotSecurityRemediation.test.ts
 
       - name: Firestore security rules tests
         run: npm run test:rules
@@ -65,3 +68,6 @@ jobs:
 
       - name: Auth disable and session tests
         run: npm run test:auth
+
+      - name: Independent Auth emulator API tests
+        run: npm run test:pilot-api

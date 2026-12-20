@@ -12,6 +12,7 @@ type Options = {
 };
 
 const INVITE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const BOOKING_LINK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 function expiresAtMs(value: unknown): number | null {
   if (value == null || value === '') return null;
@@ -26,9 +27,11 @@ function expiresAtMs(value: unknown): number | null {
   return Number.NaN;
 }
 
-function invitationExpired(link: { expiresAt?: unknown }) {
+function invitationExpired(link: { expiresAt?: unknown; type?: unknown }) {
   const expires = expiresAtMs(link.expiresAt);
-  if (expires == null) return false;
+  // Customer invitations without an expiry are legacy credentials and fail closed.
+  // Booking links issued before this change may lack expiresAt; new links always receive one.
+  if (expires == null) return link.type !== 'booking';
   return !Number.isFinite(expires) || expires <= Date.now();
 }
 
@@ -46,6 +49,11 @@ async function actorFrom(req: { header: (name: string) => string | undefined }, 
   }
 }
 
+function verifiedEmail(decoded: { email?: string; email_verified?: boolean }) {
+  const email = typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : '';
+  return decoded.email_verified === true && email ? email : '';
+}
+
 export function createEnrollmentHandlers(options: Options) {
   const createBookingLink: RequestHandler = async (req, res) => {
     const decoded = await actorFrom(req, options);
@@ -55,27 +63,54 @@ export function createEnrollmentHandlers(options: Options) {
       return res.status(403).json({ error: 'Only an active salon owner can create a booking link.' });
     }
     const linkId = `BK-${randomUUID().replace(/-/g, '').toUpperCase()}`;
+    const expiresAt = new Date(Date.now() + BOOKING_LINK_TTL_MS).toISOString();
     await options.db.doc(`salonEnrollmentLinks/${linkId}`).set({
       linkId,
       salonId: owner.salonId,
       type: 'booking',
       status: 'active',
       createdByUid: decoded.uid,
+      expiresAt,
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     });
-    return res.json({ linkId, salonId: owner.salonId, path: `/?salonLink=${linkId}` });
+    return res.json({ linkId, salonId: owner.salonId, path: `/?salonLink=${linkId}`, expiresAt });
   };
 
   const readBookingLink: RequestHandler = async (req, res) => {
     const linkId = String(req.params.linkId || '').trim().toUpperCase();
     if (!LINK.test(linkId)) return res.status(400).json({ error: 'A valid salon booking link is required.' });
     const link = (await options.db.doc(`salonEnrollmentLinks/${linkId}`).get()).data();
-    if (!link || link.status !== 'active' || typeof link.salonId !== 'string' || !ID.test(link.salonId)) {
+    if (!link || link.status !== 'active' || typeof link.salonId !== 'string' || !ID.test(link.salonId) || invitationExpired(link)) {
       return res.status(404).json({ error: 'This salon booking link is invalid or unavailable.' });
     }
     const salon = (await options.db.doc(`salons/${link.salonId}`).get()).data();
-    return res.json({ linkId, salonId: link.salonId, salonName: typeof salon?.name === 'string' ? salon.name : 'Salon' });
+    return res.json({ linkId, salonName: typeof salon?.name === 'string' ? salon.name : 'Salon' });
+  };
+
+  const revokeEnrollmentLink: RequestHandler = async (req, res) => {
+    const decoded = await actorFrom(req, options);
+    if (!decoded || !ID.test(decoded.uid)) return res.status(401).json({ error: 'Sign in as the salon owner to revoke an enrollment link.' });
+    const owner = (await options.db.doc(`users/${decoded.uid}`).get()).data();
+    if (owner?.role !== 'owner' || owner.status !== 'active' || typeof owner.salonId !== 'string' || !ID.test(owner.salonId)) {
+      return res.status(403).json({ error: 'Only an active salon owner can revoke an enrollment link.' });
+    }
+    const linkId = String(req.params.linkId || '').trim().toUpperCase();
+    if (!LINK.test(linkId)) return res.status(400).json({ error: 'A valid enrollment link is required.' });
+    const linkRef = options.db.doc(`salonEnrollmentLinks/${linkId}`);
+    const link = (await linkRef.get()).data();
+    if (!link || link.salonId !== owner.salonId) {
+      return res.status(404).json({ error: 'This enrollment link is invalid or unavailable.' });
+    }
+    if (link.status !== 'active') {
+      return res.status(409).json({ error: 'This enrollment link is no longer active.' });
+    }
+    await linkRef.update({
+      status: 'revoked',
+      revokedByUid: decoded.uid,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    return res.json({ ok: true, linkId, status: 'revoked' });
   };
 
   const createCustomerInvite: RequestHandler = async (req, res) => {
@@ -115,6 +150,10 @@ export function createEnrollmentHandlers(options: Options) {
       const profile = existing.data() || {};
       return res.json({ ok: true, preserved: true, salonId: profile.salonId, role: profile.role, status: profile.status });
     }
+    const email = verifiedEmail(decoded);
+    if (!email) {
+      return res.status(403).json({ error: 'Verify this email address before joining a salon.' });
+    }
     const linkId = String(req.body?.enrollmentCode || '').trim().toUpperCase();
     const name = String(req.body?.name || '').trim();
     const phone = String(req.body?.phone || '').trim();
@@ -137,10 +176,6 @@ export function createEnrollmentHandlers(options: Options) {
           throw Object.assign(new Error('This salon invitation has expired.'), { status: 403 });
         }
         if (link.type === 'invite') {
-          const email = typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : '';
-          if (!email || decoded.email_verified !== true) {
-            throw Object.assign(new Error('Verify the invited email address before joining this salon.'), { status: 403 });
-          }
           if (typeof link.email !== 'string' || link.email !== email) {
             throw Object.assign(new Error('Use the same email address that received this invitation.'), { status: 403 });
           }
@@ -151,7 +186,7 @@ export function createEnrollmentHandlers(options: Options) {
           id: decoded.uid,
           uid: decoded.uid,
           name,
-          email: decoded.email || '',
+          email,
           phone,
           hairType,
           avatar: '',
@@ -166,9 +201,7 @@ export function createEnrollmentHandlers(options: Options) {
           createdAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
         });
-        if (link.type === 'invite') {
-          transaction.update(linkRef, { status: 'used', usedByUid: decoded.uid, updatedAt: FieldValue.serverTimestamp() });
-        }
+        transaction.update(linkRef, { status: 'used', usedByUid: decoded.uid, updatedAt: FieldValue.serverTimestamp() });
         return link.salonId as string;
       });
       return res.json({ ok: true, preserved: false, salonId, role: 'customer', status: 'active' });
@@ -177,5 +210,5 @@ export function createEnrollmentHandlers(options: Options) {
     }
   };
 
-  return { createBookingLink, createCustomerInvite, readBookingLink, registerCustomer };
+  return { createBookingLink, createCustomerInvite, readBookingLink, registerCustomer, revokeEnrollmentLink };
 }

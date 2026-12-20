@@ -4,6 +4,7 @@ import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
+  sendEmailVerification,
   signOut as firebaseSignOut,
   onAuthStateChanged,
   deleteUser,
@@ -19,6 +20,7 @@ import {
   where,
   serverTimestamp,
   writeBatch,
+  Timestamp,
 } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
 import { submitPasswordReset, type PasswordResetResult } from '../lib/passwordReset';
@@ -50,6 +52,8 @@ interface AuthContextType {
     phone?: string;
     inviteCode?: string;
   }) => Promise<void>;
+  completeVerifiedSignup: () => Promise<void>;
+  awaitingEmailVerification: boolean;
   signOutUser: () => Promise<void>;
   approveStaffAccount: (staffUid: string) => Promise<void>;
   disableUserAccount: (targetUid: string) => Promise<void>;
@@ -59,6 +63,7 @@ interface AuthContextType {
   createStaffInvite: (data: { name: string; email: string; phone?: string }) => Promise<StaffInvite>;
   createSalonBookingLink: () => Promise<{ linkId: string; path: string }>;
   createCustomerInvite: (email: string) => Promise<{ linkId: string; path: string }>;
+  revokeEnrollmentLink: (linkId: string) => Promise<void>;
   revokeStaffInvite: (inviteId: string) => Promise<void>;
   updateOwnProfile: (incoming: Partial<UserProfile>) => Promise<UserProfile>;
   pendingStaffList: UserProfile[];
@@ -99,7 +104,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [pendingStaffList, setPendingStaffList] = useState<UserProfile[]>([]);
   const [allProfiles, setAllProfiles] = useState<UserProfile[]>([]);
   const [staffInvites, setStaffInvites] = useState<StaffInvite[]>([]);
+  const [awaitingEmailVerification, setAwaitingEmailVerification] = useState(false);
   const provisioningRef = useRef(false);
+
+  const pendingSignupKey = 'tl-pending-signup';
+  const readPendingSignup = () => {
+    try {
+      const raw = sessionStorage.getItem(pendingSignupKey);
+      return raw ? JSON.parse(raw) as Record<string, string> : null;
+    } catch {
+      return null;
+    }
+  };
+  const writePendingSignup = (value: Record<string, string> | null) => {
+    if (!value) sessionStorage.removeItem(pendingSignupKey);
+    else sessionStorage.setItem(pendingSignupKey, JSON.stringify(value));
+  };
 
   const clearError = () => setAuthError(null);
 
@@ -144,9 +164,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (docSnap.exists()) {
             const profile = mapUserDoc(user.uid, user.email || '', docSnap.data() as Record<string, unknown>);
             setUserProfile(profile);
+            setAwaitingEmailVerification(false);
+            writePendingSignup(null);
             if (profile.status === 'disabled') {
               setAuthError('This account is disabled.');
             }
+            setLoading(false);
+            return;
+          }
+          if (readPendingSignup() || user.emailVerified !== true) {
+            setUserProfile(null);
+            setAwaitingEmailVerification(true);
+            setAuthError('Verify this email address before the salon profile can be created.');
             setLoading(false);
             return;
           }
@@ -276,28 +305,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!enrollmentCode) throw new Error('A salon booking link or invitation is required.');
       const userCred = await createUserWithEmailAndPassword(auth, data.email, data.pass);
       createdUser = userCred.user;
-      const token = await userCred.user.getIdToken();
-      const response = await fetch('/api/enrollment/customer', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          enrollmentCode,
-          name: data.name,
-          phone: data.phone || '',
-          hairType: data.hairType || '4C - High Density Coily',
-        }),
+      await sendEmailVerification(userCred.user);
+      writePendingSignup({
+        kind: 'customer',
+        enrollmentCode,
+        name: data.name,
+        phone: data.phone || '',
+        hairType: data.hairType || '4C - High Density Coily',
       });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || 'Salon enrollment failed.');
-      const profileSnap = await getDoc(doc(db, 'users', userCred.user.uid));
-      if (!profileSnap.exists()) throw new Error('Salon enrollment did not create a profile.');
-      setUserProfile(mapUserDoc(userCred.user.uid, userCred.user.email || data.email, profileSnap.data()));
       setFirebaseUser(userCred.user);
+      setAwaitingEmailVerification(true);
+      throw new Error('Check your email and verify this address before joining the salon.');
     } catch (err: any) {
-      if (createdUser) await deleteUser(createdUser).catch(() => undefined);
+      if (createdUser && !readPendingSignup()) await deleteUser(createdUser).catch(() => undefined);
       let cleanMsg = err.message;
       if (err.code === 'auth/email-already-in-use') cleanMsg = 'An account with this email already exists.';
       if (err.code === 'auth/weak-password') cleanMsg = 'Password should be at least 6 characters.';
@@ -332,52 +352,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const userCred = await createUserWithEmailAndPassword(auth, normalizedEmail, data.pass);
       createdUser = userCred.user;
-      const uid = userCred.user.uid;
-      const inviteRef = doc(db, 'staffInvites', normalizedCode);
-      const inviteSnap = await getDoc(inviteRef);
-      if (!inviteSnap.exists()) throw new Error('This invitation code is invalid or unavailable.');
-      const invite = inviteSnap.data() as Omit<StaffInvite, 'id'>;
-      if (invite.status !== 'pending' || invite.role !== 'stylist') {
-        throw new Error('This invitation has already been used or revoked.');
-      }
-      if (invite.email.trim().toLowerCase() !== normalizedEmail) {
-        throw new Error('Use the same email address that received this invitation.');
-      }
-      if (typeof invite.salonId !== 'string' || !invite.salonId.trim()) {
-        throw new Error('This invitation is missing salon membership.');
-      }
-
-      const profileData: UserProfile = {
-        id: uid,
-        uid,
-        name: invite.name || data.name.trim(),
-        email: normalizedEmail,
-        phone: invite.phone || data.phone || '',
-        role: 'stylist',
-        status: 'pending',
-        salonId: typeof invite.salonId === 'string' && invite.salonId ? invite.salonId : '',
-        avatar:
-          'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=300&q=80',
-        memberSince: new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
+      await sendEmailVerification(userCred.user);
+      writePendingSignup({
+        kind: 'staff',
         inviteCode: normalizedCode,
-      };
-
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'users', uid), {
-        ...profileData,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        name: data.name.trim(),
+        phone: data.phone || '',
+        email: normalizedEmail,
       });
-      batch.update(inviteRef, {
-        status: 'used',
-        usedByUid: uid,
-        updatedAt: serverTimestamp(),
-      });
-      await batch.commit();
-      setUserProfile(profileData);
       setFirebaseUser(userCred.user);
+      setAwaitingEmailVerification(true);
+      throw new Error('Check your email and verify this address before consuming the staff invitation.');
     } catch (err: any) {
-      if (createdUser) {
+      if (createdUser && !readPendingSignup()) {
         try {
           await deleteUser(createdUser);
         } catch (cleanupError) {
@@ -480,6 +467,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await setDoc(doc(db, 'staffInvites', inviteId), {
       ...invite,
       createdByUid: userProfile.uid || userProfile.id,
+      expiresAt: Timestamp.fromDate(new Date(Date.now() + 14 * 24 * 60 * 60 * 1000)),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -516,6 +504,101 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || 'Unable to create a customer invitation.');
     return { linkId: String(result.linkId), path: String(result.path) };
+  };
+
+  const completeVerifiedSignup = async () => {
+    if (!auth.currentUser) throw new Error('Sign in again after verifying this email address.');
+    await auth.currentUser.reload();
+    if (auth.currentUser.emailVerified !== true) {
+      throw new Error('Verify this email address before the salon profile can be created.');
+    }
+    const pending = readPendingSignup();
+    if (!pending) throw new Error('No pending salon signup was found for this account.');
+    provisioningRef.current = true;
+    try {
+      if (pending.kind === 'customer') {
+        const token = await auth.currentUser.getIdToken(true);
+        const response = await fetch('/api/enrollment/customer', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            enrollmentCode: pending.enrollmentCode,
+            name: pending.name,
+            phone: pending.phone || '',
+            hairType: pending.hairType || '4C - High Density Coily',
+          }),
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || 'Salon enrollment failed.');
+      } else if (pending.kind === 'staff') {
+        const uid = auth.currentUser.uid;
+        const inviteRef = doc(db, 'staffInvites', pending.inviteCode);
+        const inviteSnap = await getDoc(inviteRef);
+        if (!inviteSnap.exists()) throw new Error('This invitation code is invalid or unavailable.');
+        const invite = inviteSnap.data() as Omit<StaffInvite, 'id'> & { expiresAt?: { toMillis?: () => number } };
+        if (invite.status !== 'pending' || invite.role !== 'stylist') {
+          throw new Error('This invitation has already been used or revoked.');
+        }
+        if (invite.email.trim().toLowerCase() !== pending.email) {
+          throw new Error('Use the same email address that received this invitation.');
+        }
+        const expiresAt = typeof invite.expiresAt?.toMillis === 'function' ? invite.expiresAt.toMillis() : NaN;
+        if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+          throw new Error('This invitation has expired.');
+        }
+        if (typeof invite.salonId !== 'string' || !invite.salonId.trim()) {
+          throw new Error('This invitation is missing salon membership.');
+        }
+        const profileData: UserProfile = {
+          id: uid,
+          uid,
+          name: invite.name || pending.name,
+          email: pending.email,
+          phone: invite.phone || pending.phone || '',
+          role: 'stylist',
+          status: 'pending',
+          salonId: invite.salonId,
+          avatar:
+            'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=300&q=80',
+          memberSince: new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
+          inviteCode: pending.inviteCode,
+        };
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'users', uid), {
+          ...profileData,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        batch.update(inviteRef, {
+          status: 'used',
+          usedByUid: uid,
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+        setUserProfile(profileData);
+      } else {
+        throw new Error('No pending salon signup was found for this account.');
+      }
+      writePendingSignup(null);
+      setAwaitingEmailVerification(false);
+      setAuthError(null);
+      setFirebaseUser(auth.currentUser);
+    } finally {
+      provisioningRef.current = false;
+    }
+  };
+
+  const revokeEnrollmentLink = async (linkId: string) => {
+    const response = await fetch(`/api/enrollment/links/${encodeURIComponent(linkId)}/revoke`, {
+      method: 'POST',
+      headers: await ownerAuthHeaders(),
+      body: JSON.stringify({}),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || 'Unable to revoke this enrollment link.');
   };
 
   const revokeStaffInvite = async (inviteId: string) => {
@@ -611,6 +694,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         requestPasswordReset,
         signUpCustomer,
         signUpStaff,
+        completeVerifiedSignup,
+        awaitingEmailVerification,
         signOutUser,
         approveStaffAccount,
         disableUserAccount,
@@ -620,6 +705,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         createStaffInvite,
         createSalonBookingLink,
         createCustomerInvite,
+        revokeEnrollmentLink,
         revokeStaffInvite,
         updateOwnProfile,
         pendingStaffList,
