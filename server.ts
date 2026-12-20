@@ -20,6 +20,7 @@ import { createEnrollmentHandlers } from './src/server/enrollment';
 import { createGiftCardHandlers } from './src/server/giftCards';
 import { createPublicStylistHandler } from './src/server/publicStylists';
 import { createAppointmentHandlers } from './src/server/appointments';
+import { createStaffInviteHandlers } from './src/server/staffInvites';
 import { assertProductionRuntime, giftCardEmulatorPayEnabled, loopbackEmulatorHost } from './src/server/runtimeConfig';
 import { assertActiveSession, createAccountAccessHandlers } from './src/server/accountAccess';
 import {
@@ -114,6 +115,10 @@ app.get('/api/gift-cards/availability', rateLimit('gift-availability', 30), gift
 app.post('/api/gift-cards/checkout', rateLimit('gift-checkout', 10), giftCards.checkout);
 app.post('/api/admin/users/:uid/disable', rateLimit('account-disable', 10), accountAccess.disableAccount);
 app.post('/api/admin/users/:uid/reactivate', rateLimit('account-reactivate', 10), accountAccess.reactivateAccount);
+const staffInvites = createStaffInviteHandlers(loyaltyOptions);
+app.post('/api/admin/staff-invites', rateLimit('staff-invite-create', 10), staffInvites.createInvite);
+app.post('/api/admin/staff-invites/:inviteId/revoke', rateLimit('staff-invite-revoke', 10), staffInvites.revokeInvite);
+app.post('/api/admin/staff-invites/:inviteId/reissue', rateLimit('staff-invite-reissue', 10), staffInvites.reissueInvite);
 app.post('/api/gift-cards/webhook', rateLimit('gift-webhook', 30), giftCards.webhook);
 app.post('/api/gift-cards/emulator-pay', rateLimit('gift-emulator-pay', 10), giftCards.emulatorPay);
 app.post('/api/gift-cards/promotional', rateLimit('gift-promo', 10), giftCards.promotional);

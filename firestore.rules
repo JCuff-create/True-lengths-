@@ -242,7 +242,7 @@ service cloud.firestore {
                 && request.resource.data.status == 'active')
           )
           && (resource.data.role == 'owner') == (request.resource.data.role == 'owner'))
-        || (isSelf(userId) && safePersonalUpdate());
+        || (isSelf(userId) && resource.data.status == 'active' && safePersonalUpdate());
 
       allow delete: if isActiveOwner() && inMemberSalon(resource.data);
     }
@@ -477,17 +477,14 @@ service cloud.firestore {
     match /staffInvites/{inviteId} {
       allow get: if (isActiveOwner() && sameSalon(resource.data)) || canReadPendingInvite();
       allow list: if isActiveOwner() && resource.data.salonId == memberSalon();
-      allow create: if isActiveOwner()
-        && request.resource.data.salonId == memberSalon()
-        && request.resource.data.role == 'stylist'
-        && request.resource.data.status == 'pending'
-        && request.resource.data.inviteId == inviteId
-        && request.resource.data.expiresAt is timestamp
-        && request.resource.data.expiresAt > request.time;
-      allow delete: if isActiveOwner() && sameSalon(resource.data);
-      allow update: if (isActiveOwner() && sameSalon(resource.data)
-          && recordSalon(request.resource.data) == memberSalon())
-        || canConsumePendingInvite();
+      // Invitation create, revoke, and reissue run on the trusted server.
+      allow create, delete: if false;
+      allow update: if canConsumePendingInvite();
+    }
+
+    match /staffInviteAudit/{auditId} {
+      allow read: if isActiveOwner() && resource.data.salonId == memberSalon();
+      allow write: if false;
     }
 
     // Default deny — no catch-all signed-in read/write

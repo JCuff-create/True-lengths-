@@ -41,7 +41,8 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
     createSalonBookingLink,
     createCustomerInvite,
     revokeEnrollmentLink,
-    revokeStaffInvite
+    revokeStaffInvite,
+    reissueStaffInvite
   } = useAuth();
 
   const [actionMsg, setActionMsg] = useState<string | null>(null);
@@ -177,6 +178,17 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
     try {
       await revokeStaffInvite(inviteId);
       showToast('Stylist invitation revoked.');
+    } catch (err: any) {
+      alert(err.message);
+    }
+  };
+
+  const handleReissueInvite = async (inviteId: string) => {
+    if (!confirm('Reissue this stylist invitation? The current code will stop working.')) return;
+    try {
+      const next = await reissueStaffInvite(inviteId);
+      setCreatedInviteCode(next.inviteId);
+      showToast('Stylist invitation reissued.');
     } catch (err: any) {
       alert(err.message);
     }
@@ -420,6 +432,9 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
                     <div className="flex gap-2">
                       <button type="button" onClick={() => copyInvitation(invite.inviteId)} className="px-2.5 py-1.5 rounded-lg bg-[#F4F1EC] text-[#8B5E34] text-[10px] font-bold flex items-center gap-1">
                         <Copy className="w-3 h-3" /> Copy
+                      </button>
+                      <button type="button" onClick={() => handleReissueInvite(invite.id)} className="px-2.5 py-1.5 rounded-lg bg-[#F4F1EC] text-[#8B5E34] text-[10px] font-bold flex items-center gap-1">
+                        Reissue
                       </button>
                       <button type="button" onClick={() => handleRevokeInvite(invite.id)} className="px-2.5 py-1.5 rounded-lg bg-red-50 text-red-700 text-[10px] font-bold flex items-center gap-1">
                         <Ban className="w-3 h-3" /> Revoke

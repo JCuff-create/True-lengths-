@@ -12,7 +12,6 @@ import {
 import {
   doc,
   getDoc,
-  setDoc,
   updateDoc,
   collection,
   onSnapshot,
@@ -20,7 +19,6 @@ import {
   where,
   serverTimestamp,
   writeBatch,
-  Timestamp,
 } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
 import { submitPasswordReset, type PasswordResetResult } from '../lib/passwordReset';
@@ -66,6 +64,7 @@ interface AuthContextType {
   createCustomerInvite: (email: string) => Promise<{ linkId: string; path: string }>;
   revokeEnrollmentLink: (linkId: string) => Promise<void>;
   revokeStaffInvite: (inviteId: string) => Promise<void>;
+  reissueStaffInvite: (inviteId: string) => Promise<{ inviteId: string; previousInviteId: string }>;
   updateOwnProfile: (incoming: Partial<UserProfile>) => Promise<UserProfile>;
   pendingStaffList: UserProfile[];
   allProfiles: UserProfile[];
@@ -404,6 +403,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const updateOwnProfile = async (incoming: Partial<UserProfile>): Promise<UserProfile> => {
     if (!userProfile || !firebaseUser) throw new Error('Not authenticated.');
+    if (userProfile.status !== 'active') {
+      throw new Error('This account cannot update a salon profile.');
+    }
     const patch = personalProfilePatch(incoming);
     await updateDoc(doc(db, 'users', firebaseUser.uid), {
       ...patch,
@@ -458,10 +460,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const name = data.name.trim();
     if (!name || !normalizedEmail) throw new Error('Stylist name and email are required.');
 
-    const inviteId = `TL-${crypto.randomUUID().replace(/-/g, '').toUpperCase()}`;
-    const invite: StaffInvite = {
-      id: inviteId,
-      inviteId,
+    const response = await fetch('/api/admin/staff-invites', {
+      method: 'POST',
+      headers: await ownerAuthHeaders(),
+      body: JSON.stringify({ name, email: normalizedEmail, phone: data.phone?.trim() || '' }),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || 'Unable to create a staff invitation.');
+    return {
+      id: String(result.inviteId),
+      inviteId: String(result.inviteId),
       name,
       email: normalizedEmail,
       phone: data.phone?.trim() || '',
@@ -469,14 +477,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       salonId: userProfile.salonId,
       status: 'pending',
     };
-    await setDoc(doc(db, 'staffInvites', inviteId), {
-      ...invite,
-      createdByUid: userProfile.uid || userProfile.id,
-      expiresAt: Timestamp.fromDate(new Date(Date.now() + 14 * 24 * 60 * 60 * 1000)),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    return invite;
   };
 
   const ownerAuthHeaders = async () => {
@@ -607,13 +607,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const revokeStaffInvite = async (inviteId: string) => {
-    if (!userProfile || userProfile.role !== 'owner' || userProfile.status !== 'active') {
-      throw new Error('Unauthorized: Only the salon owner can revoke invitations.');
-    }
-    await updateDoc(doc(db, 'staffInvites', inviteId), {
-      status: 'revoked',
-      updatedAt: serverTimestamp(),
+    const response = await fetch(`/api/admin/staff-invites/${encodeURIComponent(inviteId)}/revoke`, {
+      method: 'POST',
+      headers: await ownerAuthHeaders(),
+      body: JSON.stringify({}),
     });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || 'Unable to revoke this staff invitation.');
+  };
+
+  const reissueStaffInvite = async (inviteId: string) => {
+    const response = await fetch(`/api/admin/staff-invites/${encodeURIComponent(inviteId)}/reissue`, {
+      method: 'POST',
+      headers: await ownerAuthHeaders(),
+      body: JSON.stringify({}),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || 'Unable to reissue this staff invitation.');
+    return { inviteId: String(result.inviteId), previousInviteId: String(result.previousInviteId) };
   };
 
   const changeAccountAccess = async (targetUid: string, action: 'disable' | 'reactivate') => {
@@ -712,6 +723,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         createCustomerInvite,
         revokeEnrollmentLink,
         revokeStaffInvite,
+        reissueStaffInvite,
         updateOwnProfile,
         pendingStaffList,
         allProfiles,

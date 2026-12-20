@@ -58,7 +58,7 @@ jobs:
         run: npm run test:security
 
       - name: Independent audit remediation tests
-        run: node --import tsx --test tests/independentRemediation.test.ts tests/secondIndependentAudit.unit.test.ts tests/pilotSecurityRemediation.test.ts tests/thirdAuditRemediation.unit.test.ts
+        run: node --import tsx --test tests/independentRemediation.test.ts tests/secondIndependentAudit.unit.test.ts tests/pilotSecurityRemediation.test.ts tests/thirdAuditRemediation.unit.test.ts tests/fourthAuditRemediation.unit.test.ts
 
       - name: Firestore security rules tests
         run: npm run test:rules
@@ -74,3 +74,6 @@ jobs:
 
       - name: Third-audit Auth emulator API tests
         run: npm run test:third-audit-api
+
+      - name: Fourth-audit Auth emulator API tests
+        run: npm run test:fourth-audit-api

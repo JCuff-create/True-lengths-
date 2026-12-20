@@ -611,9 +611,9 @@ async function main() {
       updateDoc(doc(owner(), 'salons/truelengths-main'), { name: 'True Lengths Salon' })
     );
   });
-  await check('owner can read and write staffInvites', async () => {
+  await check('owner can read staffInvites and cannot write them from the client', async () => {
     await assertSucceeds(getDoc(doc(owner(), 'staffInvites/invA')));
-    await assertSucceeds(
+    await assertFails(
       setDoc(doc(owner(), 'staffInvites/invB'), {
         inviteId: 'invB',
         role: 'stylist',
@@ -622,6 +622,7 @@ async function main() {
         expiresAt: Timestamp.fromDate(new Date(Date.now() + 14 * 24 * 60 * 60 * 1000)),
       })
     );
+    await assertFails(updateDoc(doc(owner(), 'staffInvites/invA'), { status: 'revoked' }));
   });
   await check('owner can delete appointment', async () => {
     await assertSucceeds(deleteDoc(doc(owner(), 'appointments/apt2')));

@@ -2,6 +2,7 @@ import type { RequestHandler } from 'express';
 import type { Firestore } from 'firebase-admin/firestore';
 import { FieldValue } from 'firebase-admin/firestore';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { centsToDollars, dollarsToCents, parseNonNegativeCents, parsePositiveCents } from './money';
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const IDEMPOTENCY = /^[A-Za-z0-9_-]{8,128}$/;
@@ -269,11 +270,12 @@ export function createGiftCardHandlers(options: Options) {
       return res.status(403).json({ error: 'Only active salon staff can redeem a gift card.' });
     }
     const cardId = String(req.body?.cardId || '').trim();
-    const amount = Number(req.body?.amount);
+    const amountCents = parsePositiveCents(req.body?.amount);
     const idempotencyKey = String(req.body?.idempotencyKey || req.header('idempotency-key') || '').trim();
-    if (!ID.test(cardId) || !Number.isFinite(amount) || amount <= 0) {
-      return res.status(400).json({ error: 'A gift card and a positive redemption amount are required.' });
+    if (!ID.test(cardId) || amountCents == null) {
+      return res.status(400).json({ error: 'A gift card and a positive whole-cent redemption amount are required.' });
     }
+    const amount = centsToDollars(amountCents);
     if (!IDEMPOTENCY.test(idempotencyKey)) {
       return res.status(400).json({ error: 'A valid redemption idempotency key is required.' });
     }
@@ -293,7 +295,8 @@ export function createGiftCardHandlers(options: Options) {
         }
         if (keyedSnap.exists) {
           const existing = keyedSnap.data() || {};
-          if (existing.cardId !== cardId || existing.actorUid !== uid || Number(existing.amount) !== amount) {
+          const existingCents = typeof existing.amountCents === 'number' ? existing.amountCents : dollarsToCents(existing.amount);
+          if (existing.cardId !== cardId || existing.actorUid !== uid || existingCents !== amountCents) {
             throw Object.assign(new Error('This redemption idempotency key was already used for a different request.'), { status: 409 });
           }
           return {
@@ -304,20 +307,26 @@ export function createGiftCardHandlers(options: Options) {
             replayed: true,
           };
         }
-        const currentBalance = Number(card.currentBalance);
-        if (!Number.isFinite(currentBalance) || amount > currentBalance) {
+        const currentCents = dollarsToCents(card.currentBalance);
+        if (currentCents == null || amountCents > currentCents) {
           throw Object.assign(new Error('This gift card does not have enough remaining balance.'), { status: 409 });
         }
-        const nextBalance = Math.round((currentBalance - amount) * 100) / 100;
+        const nextCents = currentCents - amountCents;
+        const currentBalance = centsToDollars(currentCents);
+        const nextBalance = centsToDollars(nextCents);
         const redemptionId = keyedId;
         transaction.update(cardRef, {
           currentBalance: nextBalance,
+          currentBalanceCents: nextCents,
           lastRedemption: {
             redemptionId,
             actorUid: uid,
             amount,
+            amountCents,
             previousBalance: currentBalance,
+            previousBalanceCents: currentCents,
             nextBalance,
+            nextBalanceCents: nextCents,
             at: Date.now(),
           },
           updatedAt: FieldValue.serverTimestamp(),
@@ -328,8 +337,11 @@ export function createGiftCardHandlers(options: Options) {
           salonId: actor.salonId,
           actorUid: uid,
           amount,
+          amountCents,
           previousBalance: currentBalance,
+          previousBalanceCents: currentCents,
           nextBalance,
+          nextBalanceCents: nextCents,
           idempotencyKey,
           createdAt: FieldValue.serverTimestamp(),
         });
@@ -352,11 +364,12 @@ export function createGiftCardHandlers(options: Options) {
       return res.status(403).json({ error: 'Only an active salon owner can adjust a gift card.' });
     }
     const cardId = String(req.body?.cardId || '').trim();
-    const nextBalance = Number(req.body?.currentBalance);
+    const nextCents = parseNonNegativeCents(req.body?.currentBalance);
     const reason = String(req.body?.reason || '').trim();
-    if (!ID.test(cardId) || !Number.isFinite(nextBalance) || nextBalance < 0 || !reason || reason.length > 200) {
-      return res.status(400).json({ error: 'An audited gift card adjustment needs a card, balance, and reason.' });
+    if (!ID.test(cardId) || nextCents == null || !reason || reason.length > 200) {
+      return res.status(400).json({ error: 'An audited gift card adjustment needs a card, whole-cent balance, and reason.' });
     }
+    const nextBalance = centsToDollars(nextCents);
     if (req.body?.salonId != null) return res.status(400).json({ error: 'Salon ownership is resolved by the server.' });
     try {
       const result = await options.db.runTransaction(async (transaction) => {
@@ -366,16 +379,21 @@ export function createGiftCardHandlers(options: Options) {
         if (!cardSnap.exists || card?.salonId !== owner.salonId) {
           throw Object.assign(new Error('Gift card not found in this salon.'), { status: 404 });
         }
-        const initialBalance = Number(card.initialBalance);
-        const previousBalance = Number(card.currentBalance);
-        if (!Number.isFinite(initialBalance) || nextBalance > initialBalance) {
+        const initialCents = dollarsToCents(card.initialBalance);
+        const previousCents = dollarsToCents(card.currentBalance);
+        if (initialCents == null || nextCents > initialCents) {
           throw Object.assign(new Error('Gift card balances cannot exceed the issued amount.'), { status: 409 });
         }
-        if (!Number.isFinite(previousBalance) || nextBalance > previousBalance) {
+        if (previousCents == null || nextCents > previousCents) {
           throw Object.assign(new Error('Gift card adjustments cannot increase a remaining balance.'), { status: 409 });
         }
+        const previousBalance = centsToDollars(previousCents);
         const auditId = randomUUID();
-        transaction.update(cardRef, { currentBalance: nextBalance, updatedAt: FieldValue.serverTimestamp() });
+        transaction.update(cardRef, {
+          currentBalance: nextBalance,
+          currentBalanceCents: nextCents,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
         transaction.create(options.db.doc(`giftCardAudit/${auditId}`), {
           auditId,
           salonId: owner.salonId,
@@ -383,7 +401,9 @@ export function createGiftCardHandlers(options: Options) {
           action: 'balance_adjustment',
           cardId,
           previousBalance,
+          previousBalanceCents: previousCents,
           nextBalance,
+          nextBalanceCents: nextCents,
           reason,
           createdAt: FieldValue.serverTimestamp(),
         });
