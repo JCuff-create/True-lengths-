@@ -7,6 +7,7 @@ This report covers the three confirmed findings from `FOURTH_INDEPENDENT_SECURIT
 | Branch | `security/commercial-audit-20261219` |
 | Pull request | https://github.com/JCuff-create/True-lengths-/pull/23 |
 | Baseline commit | `2e351cd881aa2495a07f799bc69800d106c4f094` |
+| Remediation commit | `bfaac0957400e84ed4574bf7c9bd927825b49dc5` |
 | Source of truth | Fourth independent audit report |
 | Production writes | None |
 | Merge / deploy | Not performed |
@@ -73,7 +74,7 @@ Passing fail-before cases: active customer personal updates; disabled role or sa
 | Fourth-audit Auth API | 6 passed, 0 failed |
 | AI rules | 15 passed |
 | Lint, AI, inventory, marketing, loyalty, secret scan, production audit, build | Passed |
-| Hosted `verify` and `security` | Recorded after the remediation commit is pushed |
+| Hosted `verify` and `security` on `bfaac09` | Both SUCCESS; fourth-audit Auth API 6 passed, 0 failed |
 
 Previous IA, SA, and TA remediations continued to pass in the existing suites.
 

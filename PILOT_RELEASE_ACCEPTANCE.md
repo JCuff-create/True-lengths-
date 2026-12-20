@@ -21,7 +21,7 @@ This checklist is for a later controlled single-salon pilot decision. Completing
 | Read-only legacy-link inventory and remediation plan | Done | Emulator inventory wrote 0 records; production was not scanned |
 | Gift-card purchasing remains disabled in production | Done | Production checkout stays fail closed |
 | Complete local suite | Done | Lint, unit, security, rules, storage, Auth, AI rules, secrets, audit, build |
-| Hosted `verify` and `security` on the updated commit | Pending | Confirm both checks SUCCESS after the remediation push |
+| Hosted `verify` and `security` on the updated commit | Done | Both checks SUCCESS on `bfaac09`; fourth-audit Auth API 6 passed, 0 failed |
 | Independent verification of the updated release commit | Pending | Request a fresh independent reassessment |
 | `main` requires an approving review (IA-14) | Remaining | Do not change protection without approval |
 | Reviewed `salonId` migration | Remaining | Dry-run only; no live migration |
