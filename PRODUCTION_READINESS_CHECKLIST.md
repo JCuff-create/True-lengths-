@@ -34,4 +34,4 @@ Wait until the new `appointments` and `staffInvites` composites are `READY` befo
 - Enabling gift-card purchasing
 - Reading or modifying production customer data
 
-A later pilot decision still requires independent verification of the remediated commit, hosted `verify` and `security` success, and an authorized review of the unverified items above.
+Hosted `verify` and `security` succeeded on `5df992f`. A later pilot decision still requires independent verification of the updated commit and an authorized review of the unverified items above.

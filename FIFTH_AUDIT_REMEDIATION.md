@@ -7,6 +7,7 @@ This report covers the confirmed fifth-audit findings requested for this pass. I
 | Branch | `security/commercial-audit-20261219` |
 | Pull request | https://github.com/JCuff-create/True-lengths-/pull/23 |
 | Baseline commit | `ce0fb9e65f8bb162bb2af858dedf0c150b09ba2c` |
+| Remediation commit | `5df992feb74748c41240be9966b7f197c739765c` |
 | Source of truth | `FIFTH_INDEPENDENT_SECURITY_AUDIT.md` |
 | Production writes | None |
 | Merge / deploy | Not performed |
@@ -78,7 +79,7 @@ Other production queries were inspected. Remaining salon-scoped lists use a sing
 | Concurrent reissue race, 8 trials | 8/8 left 1 pending invitation |
 | AI rules | 15 passed |
 | Lint, AI, inventory, marketing, loyalty, availability, password reset, stylist directory, secret scan, production audit, build | Passed |
-| Hosted `verify` and `security` | Pending on the remediation commit |
+| Hosted `verify` and `security` on `5df992f` | Both SUCCESS; fifth-audit Auth API 9 passed, 0 failed |
 
 Previous IA, SA, TA, and FA remediations continued to pass in the existing suites. Gift-card purchasing remained disabled.
 
