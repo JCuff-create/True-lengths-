@@ -15,16 +15,22 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/users/$(request.auth.uid));
     }
 
+    function explicitSalonId(value) {
+      return value is string && value.size() > 0 && value.size() <= 128;
+    }
+
     function isActiveOwner() {
       return hasUserDoc()
         && userDoc().role == 'owner'
-        && userDoc().status == 'active';
+        && userDoc().status == 'active'
+        && explicitSalonId(userDoc().salonId);
     }
 
     function isActiveStylist() {
       return hasUserDoc()
         && userDoc().role == 'stylist'
-        && userDoc().status == 'active';
+        && userDoc().status == 'active'
+        && explicitSalonId(userDoc().salonId);
     }
 
     function isPendingStylist() {
@@ -36,7 +42,8 @@ service cloud.firestore {
     function isActiveCustomer() {
       return hasUserDoc()
         && userDoc().role == 'customer'
-        && userDoc().status == 'active';
+        && userDoc().status == 'active'
+        && explicitSalonId(userDoc().salonId);
     }
 
     function isStaffOrOwner() {
@@ -48,19 +55,21 @@ service cloud.firestore {
     }
 
     function isActiveMember() {
-      return hasUserDoc() && userDoc().status == 'active';
+      return hasUserDoc() && userDoc().status == 'active' && explicitSalonId(userDoc().salonId);
     }
 
     function memberSalon() {
-      return userDoc().get('salonId', 'truelengths-main');
+      return userDoc().salonId;
     }
 
     function recordSalon(data) {
-      return data.get('salonId', 'truelengths-main');
+      return data.salonId;
     }
 
     function sameSalon(data) {
-      return hasUserDoc() && recordSalon(data) == memberSalon();
+      return isActiveMember()
+        && explicitSalonId(data.salonId)
+        && data.salonId == memberSalon();
     }
 
     function explicitMemberSalon(data) {
@@ -75,11 +84,18 @@ service cloud.firestore {
         && userDoc().salonId.size() > 0 && data.salonId == userDoc().salonId;
     }
 
+    function validAvatar(value) {
+      return value == ''
+        || value.matches('/api/avatars/[A-Za-z0-9_-]{1,128}')
+        || value.matches('https://images\\.unsplash\\.com/[^\\s]+')
+        || value.matches('https://firebasestorage\\.googleapis\\.com/v0/b/[^/\\s]+/o/public%2Fstylists%2F[A-Za-z0-9_-]+%2Favatar\\?alt=media');
+    }
+
     function validPersonalFields(data) {
       return data.get('name', '') is string && data.get('name', '').size() > 0 && data.name.size() <= 120
         && data.get('phone', '') is string && data.get('phone', '').size() <= 40
         && data.get('avatar', '') is string && data.get('avatar', '').size() <= 2048
-        && (data.get('avatar', '') == '' || data.avatar.matches('https?://[^\\s]+'))
+        && validAvatar(data.get('avatar', ''))
         && data.get('hairType', '') is string && data.get('hairType', '').size() <= 100
         && data.get('notes', '') is string && data.get('notes', '').size() <= 2000;
     }
@@ -140,14 +156,41 @@ service cloud.firestore {
         && request.resource.data.status in ['upcoming', 'canceled'];
     }
 
-    function validCustomerBooking() {
+    function bookableStylist(stylistId) {
+      let stylistUser = get(/databases/$(database)/documents/users/$(stylistId)).data;
+      let stylist = get(/databases/$(database)/documents/stylists/$(stylistId)).data;
+      return stylistId is string
+        && exists(/databases/$(database)/documents/users/$(stylistId))
+        && exists(/databases/$(database)/documents/stylists/$(stylistId))
+        && stylistUser.role == 'stylist'
+        && stylistUser.status == 'active'
+        && stylistUser.salonId == memberSalon()
+        && stylist.salonId == memberSalon()
+        && stylist.get('active', true) != false
+        && (!exists(/databases/$(database)/documents/publicStylists/$(stylistId))
+          || get(/databases/$(database)/documents/publicStylists/$(stylistId)).data.get('active', true) != false);
+    }
+
+    function bookableService(serviceId, price) {
+      let catalogService = get(/databases/$(database)/documents/services/$(serviceId)).data;
+      return serviceId is string
+        && exists(/databases/$(database)/documents/services/$(serviceId))
+        && catalogService.salonId == memberSalon()
+        && price is number && price >= 0 && price == catalogService.price;
+    }
+
+    function validStaffBooking() {
       let data = request.resource.data;
-      let catalogService = get(/databases/$(database)/documents/services/$(data.serviceId)).data;
-      return data.customerId == request.auth.uid && data.status == 'upcoming'
+      return data.status == 'upcoming'
         && data.salonId == memberSalon()
-        && catalogService.get('salonId', 'truelengths-main') == memberSalon()
-        && data.price is number && data.price >= 0 && data.price == catalogService.price
-        && !data.keys().hasAny(['loyaltyAwardId', 'loyaltyPointsAwarded', 'completedAt']);
+        && bookableStylist(data.stylistId)
+        && bookableService(data.serviceId, data.price)
+        && (isActiveOwner() || data.stylistId == request.auth.uid)
+        && data.keys().hasOnly([
+          'id', 'customerId', 'customerName', 'customerPhone', 'customerAvatar',
+          'serviceId', 'serviceName', 'price', 'durationMinutes', 'date', 'time',
+          'status', 'stylistId', 'stylistName', 'notes', 'salonId', 'createdAt', 'updatedAt'
+        ]);
     }
 
     // ------------------------------------------------------------------
@@ -259,6 +302,9 @@ service cloud.firestore {
 
     // ------------------------------------------------------------------
     // APPOINTMENTS — not public (contain customer PII)
+    // Customer bookings are created only by the trusted server so availability
+    // can be checked atomically. Staff client creates still require a same-salon
+    // active stylist and a same-salon catalog service.
     // ------------------------------------------------------------------
     match /appointments/{id} {
       allow get: if (isStaffOrOwner() && sameSalon(resource.data))
@@ -268,12 +314,7 @@ service cloud.firestore {
             && resource.data.customerId == request.auth.uid
             && resource.data.salonId == memberSalon());
 
-      allow create: if (isStaffOrOwner()
-          && request.resource.data.status == 'upcoming'
-          && request.resource.data.salonId == memberSalon()
-          && (isActiveOwner() || request.resource.data.stylistId == request.auth.uid)
-          && !request.resource.data.keys().hasAny(['loyaltyAwardId', 'loyaltyPointsAwarded', 'completedAt']))
-        || (isActiveCustomer() && validCustomerBooking());
+      allow create: if false;
 
       allow update: if (isActiveOwner()
           && sameSalon(resource.data)
@@ -302,13 +343,10 @@ service cloud.firestore {
     // ------------------------------------------------------------------
     // STAFF-ONLY OPERATIONS DATA
     // ------------------------------------------------------------------
-    // Legacy records without salonId belong only to the original salon.
-    function inventorySalon(data) {
-      return data.get('salonId', 'truelengths-main');
-    }
-
     function ownInventorySalon(data) {
-      return inventorySalon(data) == userDoc().get('salonId', 'truelengths-main');
+      return isActiveMember()
+        && explicitSalonId(data.salonId)
+        && data.salonId == memberSalon();
     }
 
     function validInventoryRestocking(data) {
@@ -327,7 +365,7 @@ service cloud.firestore {
           || ownInventorySalon(resource.data));
       // Explicit equality makes unscoped collection queries fail closed.
       allow list: if isStaffOrOwner()
-        && resource.data.salonId == userDoc().get('salonId', 'truelengths-main');
+        && resource.data.salonId == memberSalon();
       allow create: if isActiveOwner() && ownInventorySalon(request.resource.data)
         && validInventoryRestocking(request.resource.data);
       allow update: if isActiveOwner() && ownInventorySalon(resource.data)
@@ -347,6 +385,7 @@ service cloud.firestore {
 
     // ------------------------------------------------------------------
     // GIFT CARDS — purchaser + owner; no public access to codes
+    // Balances change only through trusted server redemption or audited adjustment.
     // ------------------------------------------------------------------
     match /giftCards/{id} {
       allow get: if (isActiveOwner() && sameSalon(resource.data))
@@ -357,18 +396,7 @@ service cloud.firestore {
             && resource.data.salonId == memberSalon());
 
       allow create: if false;
-
-      allow update: if isActiveOwner()
-        && sameSalon(resource.data)
-        && sameSalon(request.resource.data)
-        && request.resource.data.initialBalance == resource.data.initialBalance
-        && request.resource.data.code == resource.data.code
-        && request.resource.data.createdByUid == resource.data.createdByUid
-        && request.resource.data.salonId == resource.data.salonId
-        && request.resource.data.currentBalance is number
-        && request.resource.data.currentBalance >= 0
-        && request.resource.data.currentBalance <= resource.data.initialBalance;
-      allow delete: if isActiveOwner() && sameSalon(resource.data);
+      allow update, delete: if false;
     }
 
     match /giftCardPayments/{id} {
@@ -377,6 +405,11 @@ service cloud.firestore {
 
     match /giftCardTransactions/{id} {
       allow read, write: if false;
+    }
+
+    match /giftCardRedemptions/{id} {
+      allow read: if isActiveOwner() && resource.data.salonId == memberSalon();
+      allow write: if false;
     }
 
     match /giftCardAudit/{id} {

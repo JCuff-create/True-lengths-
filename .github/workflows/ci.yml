@@ -54,6 +54,9 @@ jobs:
       - name: Security unit tests
         run: npm run test:security
 
+      - name: Independent audit remediation tests
+        run: node --import tsx --test tests/independentRemediation.test.ts
+
       - name: Firestore security rules tests
         run: npm run test:rules
 

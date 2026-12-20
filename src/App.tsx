@@ -284,7 +284,25 @@ function SalonAppContent() {
               customerName: userProfile.name,
             }
           : newApt;
-      await save('appointments', aptToSave.id, { ...aptToSave });
+      if (!firebaseUser) throw new Error('Sign in to book an appointment.');
+      const response = await fetch('/api/appointments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await firebaseUser.getIdToken()}` },
+        body: JSON.stringify({
+          customerId: aptToSave.customerId,
+          customerName: aptToSave.customerName,
+          customerPhone: aptToSave.customerPhone,
+          serviceId: aptToSave.serviceId,
+          stylistId: aptToSave.stylistId,
+          date: aptToSave.date,
+          time: aptToSave.time,
+          notes: aptToSave.notes || '',
+        }),
+        redirect: 'error',
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || 'Booking could not be saved.');
+      aptToSave.id = payload.appointment?.id || aptToSave.id;
       if (effectiveRole === 'customer') setCurrentView('appointments');
       await addNotification({
         title: 'Appointment Confirmed',

@@ -5,9 +5,9 @@ import { loyaltyProgress, tierForLifetime, validPoints } from '../src/lib/loyalt
 import { requestRedemption, requestAppointmentStatus } from '../src/lib/loyaltyClient';
 
 test('personal profile updates include only approved fields, never balances or identity/access fields', () => {
-  const patch = personalProfilePatch({ name: ' Updated ', phone: ' 555-0100 ', avatar: 'https://example.com/photo.jpg', hairType: '4C', notes: 'Care preferences',
+  const patch = personalProfilePatch({ name: ' Updated ', phone: ' 555-0100 ', avatar: 'https://images.unsplash.com/photo-1', hairType: '4C', notes: 'Care preferences',
     role: 'owner', status: 'active', salonId: 'another', loyaltyPoints: 9999, loyaltyTier: 'Diamond', loyaltyLifetimePoints: 9999, email: 'spoof@example.com', uid: 'other', id: 'other', memberSince: '2000' });
-  assert.deepEqual(patch, { name: 'Updated', phone: '555-0100', avatar: 'https://example.com/photo.jpg', hairType: '4C', notes: 'Care preferences' });
+  assert.deepEqual(patch, { name: 'Updated', phone: '555-0100', avatar: 'https://images.unsplash.com/photo-1', hairType: '4C', notes: 'Care preferences' });
   for (const input of [{ name: '' }, { name: 'x'.repeat(121) }, { phone: 'x'.repeat(41) }, { avatar: 'javascript:alert(1)' }, { notes: 'x'.repeat(2001) }]) {
     assert.throws(() => personalProfilePatch(input));
   }

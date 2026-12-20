@@ -97,7 +97,7 @@ export async function runLoyaltyChecks(testEnv, check) {
       assert.equal((await read()).loyaltyPoints, 400); assert.equal((await read()).role, 'customer');
     });
     await check('approved personal edits succeed without changing protected values; invalid edits fail', async () => {
-      await assertSucceeds(updateDoc(ownRef, { name: 'Personal name', phone: '555-0100', avatar: 'https://example.com/photo.jpg', hairType: '4C', notes: 'Customer care preferences', updatedAt: serverTimestamp() }));
+      await assertSucceeds(updateDoc(ownRef, { name: 'Personal name', phone: '555-0100', avatar: 'https://images.unsplash.com/photo-1', hairType: '4C', notes: 'Customer care preferences', updatedAt: serverTimestamp() }));
       for (const patch of [{ name: '' }, { name: 'x'.repeat(121) }, { phone: 123 }, { avatar: 'javascript:alert(1)' }, { notes: 'x'.repeat(2001) }, { updatedAt: 'forged' }]) await assertFails(updateDoc(ownRef, patch));
       const profile = await read(); assert.equal(profile.name, 'Personal name'); assert.equal(profile.loyaltyPoints, 400); assert.equal(profile.salonId, salonId);
     });
@@ -118,8 +118,8 @@ export async function runLoyaltyChecks(testEnv, check) {
       for (const patch of [{ status: 'completed' }, { status: 'in_progress' }, { price: 99999 }, { loyaltyAwardId: 'fake' }, { loyaltyPointsAwarded: 500 }, { completedAt: new Date() }, { salonId: 'foreign' }]) {
         await assertFails(setDoc(doc(own, `appointments/lp-forged-${randomUUID()}`), { ...draft, ...patch }));
       }
-      const apt = `lp-new-${randomUUID()}`; const ref = doc(own, `appointments/${apt}`);
-      await assertSucceeds(setDoc(ref, draft));
+      const apt = await appointment(); const ref = doc(own, `appointments/${apt}`);
+      await assertFails(setDoc(doc(own, `appointments/lp-new-${randomUUID()}`), draft));
       await assertFails(updateDoc(ref, { status: 'completed' })); await assertFails(updateDoc(ref, { price: 99999 }));
       await assertSucceeds(updateDoc(ref, { status: 'canceled' })); await assertFails(updateDoc(ref, { status: 'upcoming' }));
       assert.equal((await read()).loyaltyPoints, 400);

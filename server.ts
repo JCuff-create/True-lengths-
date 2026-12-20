@@ -19,6 +19,7 @@ import { createNotificationHandler } from './src/server/notifications';
 import { createEnrollmentHandlers } from './src/server/enrollment';
 import { createGiftCardHandlers } from './src/server/giftCards';
 import { createPublicStylistHandler } from './src/server/publicStylists';
+import { createAppointmentHandlers } from './src/server/appointments';
 import { assertActiveSession, createAccountAccessHandlers } from './src/server/accountAccess';
 import {
   createAvatarReadHandler,
@@ -109,6 +110,10 @@ app.post('/api/admin/users/:uid/reactivate', createRateLimit({ route: 'account-r
 app.post('/api/gift-cards/webhook', createRateLimit({ route: 'gift-webhook', max: 30, windowMs: 60_000 }), giftCards.webhook);
 app.post('/api/gift-cards/emulator-pay', createRateLimit({ route: 'gift-emulator-pay', max: 10, windowMs: 60_000 }), giftCards.emulatorPay);
 app.post('/api/gift-cards/promotional', createRateLimit({ route: 'gift-promo', max: 10, windowMs: 60_000 }), giftCards.promotional);
+app.post('/api/gift-cards/redeem', createRateLimit({ route: 'gift-redeem', max: 20, windowMs: 60_000 }), giftCards.redeem);
+app.post('/api/gift-cards/adjust', createRateLimit({ route: 'gift-adjust', max: 10, windowMs: 60_000 }), giftCards.adjust);
+const appointments = createAppointmentHandlers(loyaltyOptions);
+app.post('/api/appointments', createRateLimit({ route: 'appointments-book', max: 20, windowMs: 60_000 }), appointments.book);
 
 for (const action of ['preview', 'send'] as const) {
   app.post(`/api/marketing/${action}`, createRateLimit({ route: `marketing-${action}`, max: 10, windowMs: 60_000 }), createMarketingHandler({
@@ -183,7 +188,7 @@ app.post(
       }
       const avatar = targetIsPublicStylist
         ? storageMediaUrl(adminBucket.name, publicStylistAvatarPath(targetUid), process.env.FIREBASE_STORAGE_EMULATOR_HOST)
-        : privateAvatarApiUrl(req, targetUid);
+        : privateAvatarApiUrl(req, targetUid, process.env);
       return res.json({ ok: true, avatar });
     } catch (error: any) {
       console.error('Avatar upload failed');

@@ -257,5 +257,105 @@ export function createGiftCardHandlers(options: Options) {
     return res.json({ ok: true, ...issued });
   };
 
-  return { availability, checkout, webhook, emulatorPay, promotional };
+  const redeem: RequestHandler = async (req, res) => {
+    const token = bearer(req.header('authorization'));
+    if (!token) return res.status(401).json({ error: 'Sign in to redeem a gift card.' });
+    let uid: string;
+    try { ({ uid } = await options.verifyToken(token)); }
+    catch { return res.status(401).json({ error: 'Your session expired. Sign in again.' }); }
+    const actor = await activeProfile(options, uid);
+    if (!actor || actor.status !== 'active' || !['owner', 'stylist'].includes(actor.role) || typeof actor.salonId !== 'string' || !ID.test(actor.salonId)) {
+      return res.status(403).json({ error: 'Only active salon staff can redeem a gift card.' });
+    }
+    const cardId = String(req.body?.cardId || '').trim();
+    const amount = Number(req.body?.amount);
+    if (!ID.test(cardId) || !Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ error: 'A gift card and a positive redemption amount are required.' });
+    }
+    if (req.body?.salonId != null) return res.status(400).json({ error: 'Salon ownership is resolved by the server.' });
+    try {
+      const result = await options.db.runTransaction(async (transaction) => {
+        const cardRef = options.db.doc(`giftCards/${cardId}`);
+        const cardSnap = await transaction.get(cardRef);
+        const card = cardSnap.data();
+        if (!cardSnap.exists || card?.salonId !== actor.salonId) {
+          throw Object.assign(new Error('Gift card not found in this salon.'), { status: 404 });
+        }
+        const currentBalance = Number(card.currentBalance);
+        if (!Number.isFinite(currentBalance) || amount > currentBalance) {
+          throw Object.assign(new Error('This gift card does not have enough remaining balance.'), { status: 409 });
+        }
+        const nextBalance = Math.round((currentBalance - amount) * 100) / 100;
+        const redemptionId = randomUUID();
+        transaction.update(cardRef, { currentBalance: nextBalance, updatedAt: FieldValue.serverTimestamp() });
+        transaction.create(options.db.doc(`giftCardRedemptions/${redemptionId}`), {
+          redemptionId,
+          cardId,
+          salonId: actor.salonId,
+          actorUid: uid,
+          amount,
+          previousBalance: currentBalance,
+          nextBalance,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return { redemptionId, cardId, previousBalance: currentBalance, currentBalance: nextBalance };
+      });
+      return res.json({ ok: true, ...result });
+    } catch (error: any) {
+      return res.status(error.status || 500).json({ error: error.message || 'Gift card redemption failed.' });
+    }
+  };
+
+  const adjust: RequestHandler = async (req, res) => {
+    const token = bearer(req.header('authorization'));
+    if (!token) return res.status(401).json({ error: 'Sign in as the salon owner to adjust a gift card.' });
+    let uid: string;
+    try { ({ uid } = await options.verifyToken(token)); }
+    catch { return res.status(401).json({ error: 'Your session expired. Sign in again.' }); }
+    const owner = await activeProfile(options, uid);
+    if (owner?.role !== 'owner' || owner.status !== 'active' || typeof owner.salonId !== 'string' || !ID.test(owner.salonId)) {
+      return res.status(403).json({ error: 'Only an active salon owner can adjust a gift card.' });
+    }
+    const cardId = String(req.body?.cardId || '').trim();
+    const nextBalance = Number(req.body?.currentBalance);
+    const reason = String(req.body?.reason || '').trim();
+    if (!ID.test(cardId) || !Number.isFinite(nextBalance) || nextBalance < 0 || !reason || reason.length > 200) {
+      return res.status(400).json({ error: 'An audited gift card adjustment needs a card, balance, and reason.' });
+    }
+    if (req.body?.salonId != null) return res.status(400).json({ error: 'Salon ownership is resolved by the server.' });
+    try {
+      const result = await options.db.runTransaction(async (transaction) => {
+        const cardRef = options.db.doc(`giftCards/${cardId}`);
+        const cardSnap = await transaction.get(cardRef);
+        const card = cardSnap.data();
+        if (!cardSnap.exists || card?.salonId !== owner.salonId) {
+          throw Object.assign(new Error('Gift card not found in this salon.'), { status: 404 });
+        }
+        const initialBalance = Number(card.initialBalance);
+        const previousBalance = Number(card.currentBalance);
+        if (!Number.isFinite(initialBalance) || nextBalance > initialBalance) {
+          throw Object.assign(new Error('Gift card balances cannot exceed the issued amount.'), { status: 409 });
+        }
+        const auditId = randomUUID();
+        transaction.update(cardRef, { currentBalance: nextBalance, updatedAt: FieldValue.serverTimestamp() });
+        transaction.create(options.db.doc(`giftCardAudit/${auditId}`), {
+          auditId,
+          salonId: owner.salonId,
+          actorUid: uid,
+          action: 'balance_adjustment',
+          cardId,
+          previousBalance,
+          nextBalance,
+          reason,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return { auditId, cardId, previousBalance, currentBalance: nextBalance };
+      });
+      return res.json({ ok: true, ...result });
+    } catch (error: any) {
+      return res.status(error.status || 500).json({ error: error.message || 'Gift card adjustment failed.' });
+    }
+  };
+
+  return { availability, checkout, webhook, emulatorPay, promotional, redeem, adjust };
 }

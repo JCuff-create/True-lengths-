@@ -5,6 +5,11 @@ export const ALLOWED_AVATAR_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as
 
 type AvatarFileLike = Pick<File, 'size' | 'type'>;
 
+const PRIVATE_AVATAR = /^\/api\/avatars\/[A-Za-z0-9_-]{1,128}(?:\?v=\d+)?$/;
+const UNSPLASH_AVATAR = /^https:\/\/images\.unsplash\.com\/[^\s]+$/;
+const PUBLIC_STYLIST_AVATAR =
+  /^https:\/\/firebasestorage\.googleapis\.com\/v0\/b\/[^/\s]+\/o\/public%2Fstylists%2F[A-Za-z0-9_-]+%2Favatar\?alt=media$/;
+
 export function validateAvatarFile(file: AvatarFileLike): string | null {
   if (!ALLOWED_AVATAR_TYPES.includes(file.type as (typeof ALLOWED_AVATAR_TYPES)[number])) {
     return 'Choose a JPG, PNG, or WebP image.';
@@ -15,14 +20,13 @@ export function validateAvatarFile(file: AvatarFileLike): string | null {
   return null;
 }
 
+export function isPrivateAvatarReference(value: string): boolean {
+  return PRIVATE_AVATAR.test(value);
+}
+
 export function isValidAvatarUrl(value: string): boolean {
   if (!value) return true;
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
-  } catch {
-    return false;
-  }
+  return isPrivateAvatarReference(value) || UNSPLASH_AVATAR.test(value) || PUBLIC_STYLIST_AVATAR.test(value);
 }
 
 export async function uploadAvatar(uid: string, file: File): Promise<string> {
@@ -39,6 +43,7 @@ export async function uploadAvatar(uid: string, file: File): Promise<string> {
       'Content-Type': file.type,
     },
     body: file,
+    redirect: 'error',
   });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -48,6 +53,7 @@ export async function uploadAvatar(uid: string, file: File): Promise<string> {
     throw new Error('The profile picture uploaded, but no valid image URL was returned.');
   }
 
+  if (isPrivateAvatarReference(result.avatar)) return result.avatar;
   const separator = result.avatar.includes('?') ? '&' : '?';
   return `${result.avatar}${separator}v=${Date.now()}`;
 }

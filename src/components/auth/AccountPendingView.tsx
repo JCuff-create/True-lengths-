@@ -35,7 +35,7 @@ export const AccountPendingView: React.FC<AccountPendingViewProps> = ({ status =
             <div className="bg-[#FAF8F5] p-3 rounded-2xl border border-[#B68A4C]/20 text-[11px] text-[#8B5E34] text-left space-y-1">
               <p>• <strong>Account Email:</strong> {userProfile?.email}</p>
               <p>• <strong>Role Requested:</strong> Stylist (Staff)</p>
-              <p>• <strong>Salon ID:</strong> {userProfile?.salonId || 'truelengths-main'}</p>
+              <p>• <strong>Salon ID:</strong> {userProfile?.salonId || 'unassigned'}</p>
               <p>• <strong>Status:</strong> Pending Approval</p>
             </div>
           </div>

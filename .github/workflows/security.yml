@@ -39,6 +39,9 @@ jobs:
       - name: Security unit tests
         run: npm run test:security
 
+      - name: Independent audit remediation tests
+        run: node --import tsx --test tests/independentRemediation.test.ts
+
       - name: Typecheck
         run: npm run lint
 

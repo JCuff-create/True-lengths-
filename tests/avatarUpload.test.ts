@@ -23,10 +23,13 @@ test('rejects unsupported, empty, and oversized files', () => {
   );
 });
 
-test('accepts only empty or web avatar URLs', () => {
+test('accepts only empty, private API, or approved public avatar URLs', () => {
   assert.equal(isValidAvatarUrl(''), true);
-  assert.equal(isValidAvatarUrl('https://example.com/avatar.jpg'), true);
-  assert.equal(isValidAvatarUrl('http://example.com/avatar.jpg'), true);
+  assert.equal(isValidAvatarUrl('/api/avatars/user-1'), true);
+  assert.equal(isValidAvatarUrl('https://images.unsplash.com/photo-1'), true);
+  assert.equal(isValidAvatarUrl('https://example.com/avatar.jpg'), false);
+  assert.equal(isValidAvatarUrl('http://example.com/avatar.jpg'), false);
+  assert.equal(isValidAvatarUrl('https://attacker.example/api/avatars/user-1'), false);
   assert.equal(isValidAvatarUrl('data:image/jpeg;base64,abc'), false);
   assert.equal(isValidAvatarUrl('not-a-url'), false);
 });

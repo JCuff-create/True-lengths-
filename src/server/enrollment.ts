@@ -8,8 +8,29 @@ const LINK = /^[A-Za-z0-9_-]{8,128}$/;
 
 type Options = {
   db: Firestore;
-  verifyToken: (token: string) => Promise<{ uid: string; email?: string }>;
+  verifyToken: (token: string) => Promise<{ uid: string; email?: string; email_verified?: boolean }>;
 };
+
+const INVITE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+
+function expiresAtMs(value: unknown): number | null {
+  if (value == null || value === '') return null;
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : Number.NaN;
+  }
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'object' && value && typeof (value as { toMillis?: () => number }).toMillis === 'function') {
+    return (value as { toMillis: () => number }).toMillis();
+  }
+  return Number.NaN;
+}
+
+function invitationExpired(link: { expiresAt?: unknown }) {
+  const expires = expiresAtMs(link.expiresAt);
+  if (expires == null) return false;
+  return !Number.isFinite(expires) || expires <= Date.now();
+}
 
 function bearer(header?: string) {
   return header?.match(/^Bearer (\S+)$/)?.[1] || null;
@@ -79,6 +100,7 @@ export function createEnrollmentHandlers(options: Options) {
       email,
       status: 'active',
       createdByUid: decoded.uid,
+      expiresAt: new Date(Date.now() + INVITE_TTL_MS).toISOString(),
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     });
@@ -111,8 +133,19 @@ export function createEnrollmentHandlers(options: Options) {
         if (!linkSnap.exists || link?.status !== 'active' || typeof link.salonId !== 'string' || !ID.test(link.salonId)) {
           throw Object.assign(new Error('This salon booking link is invalid or unavailable.'), { status: 404 });
         }
-        if (link.type === 'invite' && typeof link.email === 'string' && decoded.email && link.email !== decoded.email.toLowerCase()) {
-          throw Object.assign(new Error('Use the same email address that received this invitation.'), { status: 403 });
+        if (invitationExpired(link)) {
+          throw Object.assign(new Error('This salon invitation has expired.'), { status: 403 });
+        }
+        if (link.type === 'invite') {
+          const email = typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : '';
+          if (!email || decoded.email_verified !== true) {
+            throw Object.assign(new Error('Verify the invited email address before joining this salon.'), { status: 403 });
+          }
+          if (typeof link.email !== 'string' || link.email !== email) {
+            throw Object.assign(new Error('Use the same email address that received this invitation.'), { status: 403 });
+          }
+        } else if (link.type !== 'booking') {
+          throw Object.assign(new Error('This salon booking link is invalid or unavailable.'), { status: 404 });
         }
         transaction.set(options.db.doc(`users/${decoded.uid}`), {
           id: decoded.uid,

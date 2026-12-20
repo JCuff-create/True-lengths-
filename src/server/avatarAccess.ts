@@ -28,10 +28,14 @@ export function storageMediaUrl(bucket: string, objectPath: string, emulatorHost
   return `https://firebasestorage.googleapis.com/v0/b/${bucket}/o/${encoded}?alt=media`;
 }
 
-export function privateAvatarApiUrl(req: Request, uid: string) {
-  const host = req.get('x-forwarded-host') || req.get('host') || 'localhost';
-  const proto = req.get('x-forwarded-proto') || req.protocol || 'http';
-  return `${proto}://${host}/api/avatars/${uid}`;
+const TRUSTED_ORIGIN = /^https?:\/\/[A-Za-z0-9.-]+(?::\d+)?$/;
+
+export function privateAvatarApiUrl(_req: Request | undefined, uid: string, env: Record<string, string | undefined> = process.env) {
+  const configured = String(env.APP_URL || '').trim().replace(/\/$/, '');
+  if (configured && TRUSTED_ORIGIN.test(configured) && configured !== 'http://MY_APP_URL' && configured !== 'https://MY_APP_URL') {
+    return `${configured}/api/avatars/${uid}`;
+  }
+  return `/api/avatars/${uid}`;
 }
 
 export function canReadPrivateAvatar(

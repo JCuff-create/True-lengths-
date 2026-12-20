@@ -1,4 +1,5 @@
 import type { UserProfile } from '../types';
+import { isValidAvatarUrl } from './avatarUpload';
 
 export type PersonalProfile = Pick<UserProfile, 'name' | 'phone' | 'avatar' | 'hairType' | 'notes'>;
 export function personalProfilePatch(input: Partial<UserProfile>): Partial<PersonalProfile> {
@@ -10,9 +11,8 @@ export function personalProfilePatch(input: Partial<UserProfile>): Partial<Perso
     if (typeof value !== 'string' || value.length > max || (field === 'name' && !value.trim())) {
       throw new Error(`Enter a valid ${field} (up to ${max} characters).`);
     }
-    if (field === 'avatar' && value) {
-      try { const url = new URL(value); if (!['http:', 'https:'].includes(url.protocol) || /\s/.test(value)) throw new Error(); }
-      catch { throw new Error('Choose a valid http:// or https:// profile photo URL.'); }
+    if (field === 'avatar' && value && !isValidAvatarUrl(value.trim())) {
+      throw new Error('Choose a valid profile photo URL.');
     }
     output[field] = value.trim();
   }

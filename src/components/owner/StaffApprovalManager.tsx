@@ -439,7 +439,7 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
                         <h4 className="font-serif font-bold text-[#2D2D2D] text-sm">{staff.name}</h4>
                         <p className="text-xs text-gray-500">{staff.email} • {staff.phone || 'No phone'}</p>
                         <p className="text-[10px] text-amber-700 font-semibold mt-0.5">
-                          Status: Pending Approval • Salon: {staff.salonId || 'truelengths-main'}
+                          Status: Pending Approval • Salon: {staff.salonId || 'unassigned'}
                         </p>
                       </div>
                     </div>

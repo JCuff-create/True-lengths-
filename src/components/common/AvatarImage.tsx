@@ -1,13 +1,32 @@
 import React, { useEffect, useState } from 'react';
 import { auth } from '../../lib/firebase';
+import { isValidAvatarUrl } from '../../lib/avatarUpload';
+
+const PRIVATE_PATH = /^\/api\/avatars\/([A-Za-z0-9_-]{1,128})$/;
+
+export function authenticatedAvatarRequest(src: string): { url: string; attachToken: true } | null {
+  if (!src) return null;
+  try {
+    const origin = globalThis.window?.location?.origin;
+    const parsed = origin ? new URL(src, origin) : null;
+    if (src.startsWith('/api/avatars/')) {
+      const path = src.split('?')[0];
+      const match = path.match(PRIVATE_PATH);
+      return match ? { url: `/api/avatars/${match[1]}`, attachToken: true } : null;
+    }
+    if (!parsed || !origin || parsed.origin !== origin) return null;
+    if (parsed.hash) return null;
+    const match = parsed.pathname.match(PRIVATE_PATH);
+    if (!match) return null;
+    if (parsed.search && !/^\?v=\d+$/.test(parsed.search)) return null;
+    return { url: `/api/avatars/${match[1]}`, attachToken: true };
+  } catch {
+    return null;
+  }
+}
 
 export function isPrivateAvatarUrl(src: string) {
-  try {
-    const url = new URL(src, window.location.origin);
-    return url.pathname.startsWith('/api/avatars/');
-  } catch {
-    return src.startsWith('/api/avatars/');
-  }
+  return authenticatedAvatarRequest(src) !== null;
 }
 
 export const AvatarImage: React.FC<{
@@ -15,7 +34,8 @@ export const AvatarImage: React.FC<{
   alt: string;
   className?: string;
 }> = ({ src, alt, className }) => {
-  const [resolved, setResolved] = useState(src && !isPrivateAvatarUrl(src) ? src : '');
+  const request = src ? authenticatedAvatarRequest(src) : null;
+  const [resolved, setResolved] = useState(src && !request && isValidAvatarUrl(src) ? src : '');
 
   useEffect(() => {
     let objectUrl = '';
@@ -24,14 +44,17 @@ export const AvatarImage: React.FC<{
       setResolved('');
       return;
     }
-    if (!isPrivateAvatarUrl(src)) {
-      setResolved(src);
+    const privateRequest = authenticatedAvatarRequest(src);
+    if (!privateRequest) {
+      setResolved(isValidAvatarUrl(src) ? src : '');
       return;
     }
     (async () => {
       try {
         const token = auth.currentUser ? await auth.currentUser.getIdToken() : '';
-        const response = await fetch(src, {
+        const response = await fetch(privateRequest.url, {
+          redirect: 'error',
+          credentials: 'same-origin',
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
         if (!response.ok) throw new Error('unavailable');

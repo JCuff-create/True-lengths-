@@ -11,6 +11,7 @@ import { runLoyaltyChecks } from './loyalty.persistence.mjs';
 import { runNotificationChecks } from './notifications.persistence.mjs';
 import { runCommercialSecurityChecks } from './commercialSecurity.persistence.mjs';
 import { runLaunchBlockerChecks } from './launchBlockers.persistence.mjs';
+import { runIndependentRemediationChecks } from './independentRemediation.persistence.mjs';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import assert from 'node:assert/strict';
@@ -103,11 +104,13 @@ async function seed() {
       price: 75,
       durationMinutes: 60,
       category: 'Silk Press',
+      salonId: 'truelengths-main',
     });
     await setDoc(doc(db, 'gallery/g1'), {
       id: 'g1',
       title: 'Look',
       afterUrl: 'https://example.com/a.jpg',
+      salonId: 'truelengths-main',
     });
     await setDoc(doc(db, 'stylists/stylist1'), {
       id: 'stylist1',
@@ -138,6 +141,7 @@ async function seed() {
       id: 'r1',
       title: 'Reward',
       pointsRequired: 100,
+      salonId: 'truelengths-main',
     });
     await setDoc(doc(db, 'salons/truelengths-main'), {
       id: 'truelengths-main',
@@ -153,6 +157,7 @@ async function seed() {
       date: '2026-09-10',
       time: '10:00 AM',
       price: 75,
+      salonId: 'truelengths-main',
     });
     await setDoc(doc(db, 'appointments/apt2'), {
       id: 'apt2',
@@ -164,11 +169,13 @@ async function seed() {
       date: '2026-09-10',
       time: '11:00 AM',
       price: 75,
+      salonId: 'truelengths-main',
     });
     await setDoc(doc(db, 'inventory/inv1'), {
       id: 'inv1',
       name: 'Serum',
       stockCount: 4,
+      salonId: 'truelengths-main',
     });
     await setDoc(doc(db, 'formulas/f1'), {
       id: 'f1',
@@ -177,6 +184,7 @@ async function seed() {
       stylistName: 'Stylist',
       serviceName: 'Color',
       date: '2026-09-01',
+      salonId: 'truelengths-main',
     });
     await setDoc(doc(db, 'staffInvites/invA'), {
       inviteId: 'invA',
@@ -197,6 +205,7 @@ async function seed() {
       code: 'TL-1111',
       createdByUid: 'customer1',
       currentBalance: 50,
+      salonId: 'truelengths-main',
     });
   });
 }
@@ -317,8 +326,8 @@ async function main() {
   await check('customer cannot read staffInvites', async () => {
     await assertFails(getDoc(doc(customer(), 'staffInvites/invA')));
   });
-  await check('customer can create own appointment', async () => {
-    await assertSucceeds(
+  await check('customer cannot create appointments from the client', async () => {
+    await assertFails(
       setDoc(doc(customer(), 'appointments/apt-new'), {
         id: 'apt-new',
         customerId: 'customer1',
@@ -354,7 +363,7 @@ async function main() {
   });
   await check('customer cannot reassign stylist on own appointment', async () => {
     await assertFails(
-      updateDoc(doc(customer(), 'appointments/apt-new'), { stylistId: 'other' })
+      updateDoc(doc(customer(), 'appointments/apt1'), { stylistId: 'other' })
     );
   });
   await check('customer reads own gift card', async () => {
@@ -609,7 +618,7 @@ async function main() {
     );
   });
   await check('owner can delete appointment', async () => {
-    await assertSucceeds(deleteDoc(doc(owner(), 'appointments/apt-new')));
+    await assertSucceeds(deleteDoc(doc(owner(), 'appointments/apt2')));
   });
   await check('owner cannot promote a member to owner', async () => {
     await assertFails(updateDoc(doc(owner(), 'users/customer1'), { role: 'owner' }));
@@ -736,7 +745,8 @@ async function main() {
       salonId: 'other-salon',
     }));
     await assertFails(updateDoc(doc(main, 'giftCards/main-card'), { currentBalance: 500 }));
-    await assertSucceeds(updateDoc(doc(main, 'giftCards/main-card'), { currentBalance: 25 }));
+    await assertFails(updateDoc(doc(main, 'giftCards/main-card'), { currentBalance: 25 }));
+    await assertFails(updateDoc(doc(main, 'giftCards/main-card'), { currentBalance: 50 }));
     await assertFails(setDoc(doc(main, 'staffInvites/no-salon'), {
       inviteId: 'no-salon',
       role: 'stylist',
@@ -770,6 +780,7 @@ async function main() {
   await runNotificationChecks(testEnv, check);
   await runCommercialSecurityChecks(testEnv, check);
   await runLaunchBlockerChecks(testEnv, check);
+  await runIndependentRemediationChecks(testEnv, check);
 
   console.log(`\n${passed} passed, ${failed} failed`);
   await testEnv.cleanup();

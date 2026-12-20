@@ -17,12 +17,12 @@ const owner: StockActor = {
 };
 
 test('legacy inventory records keep working without optional fields', () => {
-  const legacy = { id: 'inv-legacy', name: 'Serum', stockCount: 4 };
+  const legacy = { id: 'inv-legacy', name: 'Serum', stockCount: 4, salonId: 'truelengths-main' };
   assert.equal(purchaseLink(undefined), null);
   assert.equal(stockIndicator(legacy.stockCount, undefined), 'in_stock');
   assert.equal(stockIndicator(undefined, undefined), 'missing');
 
-  const patch = planReceivedStock({ stockCount: legacy.stockCount }, 2, owner);
+  const patch = planReceivedStock({ stockCount: legacy.stockCount, salonId: legacy.salonId }, 2, owner);
   assert.deepEqual(patch, { stockCount: 6, status: 'in_stock' });
   assert.equal('purchaseUrl' in patch, false);
   assert.equal('supplier' in patch, false);
@@ -158,8 +158,12 @@ test('only the owning salon owner can receive stock', async () => {
     () => planReceivedStock({ stockCount: 4, salonId: 'other-salon' }, 1, owner),
     /another salon/
   );
+  assert.throws(
+    () => planReceivedStock({ stockCount: 1 }, 1, { role: 'owner', status: 'active' }),
+    /salon/i
+  );
   assert.deepEqual(
-    planReceivedStock({ stockCount: 1 }, 1, { role: 'owner', status: 'active' }),
+    planReceivedStock({ stockCount: 1, salonId: 'truelengths-main' }, 1, owner),
     { stockCount: 2, status: 'in_stock' }
   );
 
