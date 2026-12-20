@@ -8,6 +8,7 @@ import {
 } from '../../lib/stylistAvailability';
 import { isValidAvatarUrl, uploadAvatar, validateAvatarFile } from '../../lib/avatarUpload';
 import { AvatarImage } from '../common/AvatarImage';
+import { formatDateOnlyParts, localTodayDateOnly } from '../../lib/calendarDate';
 
 interface StylistScheduleProps {
   stylist: Stylist;
@@ -207,7 +208,8 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
-  const myAppointments = appointments.filter((a) => a.stylistId === currentStylist.id);
+  const today = localTodayDateOnly();
+  const myAppointments = appointments.filter((a) => a.stylistId === currentStylist.id && (a.date === today || a.status === 'in_progress'));
   const weeklyAvailability = normalizeWeeklyAvailability(currentStylist.weeklyAvailability);
 
   return (
@@ -708,12 +710,18 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
       <div className="space-y-4">
         <div className="flex items-center justify-between">
           <h3 className="font-serif font-bold text-xl text-[#2D2D2D]">Today's Client Schedule</h3>
+          <p className="text-xs text-[#2D2D2D]/60">{formatDateOnlyParts(today)?.weekday} {formatDateOnlyParts(today)?.month} {formatDateOnlyParts(today)?.dayNum}</p>
           <span className="text-xs font-semibold text-[#8B5E34] bg-[#F4F1EC] px-3 py-1 rounded-full border border-[#B68A4C]/20">
             {myAppointments.length} Appointments
           </span>
         </div>
 
         <div className="space-y-3">
+          {myAppointments.length === 0 && (
+            <div className="bg-[#FAF8F5] border border-[#B68A4C]/20 rounded-2xl p-8 text-center text-xs text-[#2D2D2D]/60">
+              No appointments are scheduled for today.
+            </div>
+          )}
           {myAppointments.map((apt) => (
             <div
               key={apt.id}

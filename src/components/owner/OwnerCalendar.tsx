@@ -25,6 +25,7 @@ import {
   ChevronDown,
   Trash2
 } from 'lucide-react';
+import { addLocalDays, localTodayDateOnly } from '../../lib/calendarDate';
 
 interface OwnerCalendarProps {
   appointments: Appointment[];
@@ -106,7 +107,7 @@ export const OwnerCalendar: React.FC<OwnerCalendarProps> = ({
   }, [selectedYear, selectedMonth, selectedDay]);
 
   const todayStr = useMemo(() => {
-    return formatYMD(today.getFullYear(), today.getMonth(), today.getDate());
+    return localTodayDateOnly(today);
   }, []);
 
   const formattedSelectedDateDisplay = useMemo(() => {
@@ -283,9 +284,7 @@ export const OwnerCalendar: React.FC<OwnerCalendarProps> = ({
 
   // Tomorrow's date string for 1-day reminder checks
   const tomorrowDateStr = useMemo(() => {
-    const tm = new Date();
-    tm.setDate(tm.getDate() + 1);
-    return formatYMD(tm.getFullYear(), tm.getMonth(), tm.getDate());
+    return addLocalDays(localTodayDateOnly(), 1);
   }, []);
 
   const tomorrowAppointmentsCount = useMemo(() => {

@@ -487,6 +487,10 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    match /staffInviteLocks/{lockId} {
+      allow read, write: if false;
+    }
+
     // Default deny — no catch-all signed-in read/write
     match /{document=**} {
       allow read, write: if false;

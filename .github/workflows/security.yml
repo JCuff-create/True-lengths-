@@ -43,7 +43,7 @@ jobs:
         run: npm run test:security
 
       - name: Independent audit remediation tests
-        run: node --import tsx --test tests/independentRemediation.test.ts tests/secondIndependentAudit.unit.test.ts tests/pilotSecurityRemediation.test.ts tests/thirdAuditRemediation.unit.test.ts tests/fourthAuditRemediation.unit.test.ts
+        run: node --import tsx --test tests/independentRemediation.test.ts tests/secondIndependentAudit.unit.test.ts tests/pilotSecurityRemediation.test.ts tests/thirdAuditRemediation.unit.test.ts tests/fourthAuditRemediation.unit.test.ts tests/fifthAuditRemediation.unit.test.ts
 
       - name: Typecheck
         run: npm run lint
@@ -65,3 +65,6 @@ jobs:
 
       - name: Fourth-audit Auth emulator API tests
         run: npm run test:fourth-audit-api
+
+      - name: Fifth-audit Auth emulator API tests
+        run: npm run test:fifth-audit-api

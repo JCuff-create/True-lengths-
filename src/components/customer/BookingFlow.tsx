@@ -2,6 +2,7 @@ import React, { useEffect, useState, useMemo } from 'react';
 import { Service, Stylist, Appointment, UserProfile } from '../../types';
 import { ChevronRight, Check, Clock, Calendar, User, Sparkles, ArrowLeft, AlertCircle } from 'lucide-react';
 import { buildBookableTimes, isStylistWorkingOnDate } from '../../lib/stylistAvailability';
+import { buildUpcomingLocalDates } from '../../lib/calendarDate';
 import { AvatarImage } from '../common/AvatarImage';
 
 interface BookingFlowProps {
@@ -14,18 +15,7 @@ interface BookingFlowProps {
 }
 
 function buildUpcomingDates(count = 6) {
-  const out: { dayName: string; dayNum: string; dateStr: string }[] = [];
-  const start = new Date();
-  for (let i = 1; out.length < count; i++) {
-    const d = new Date(start);
-    d.setDate(start.getDate() + i);
-    out.push({
-      dayName: d.toLocaleDateString('en-US', { weekday: 'short' }).toUpperCase(),
-      dayNum: String(d.getDate()).padStart(2, '0'),
-      dateStr: d.toISOString().slice(0, 10),
-    });
-  }
-  return out;
+  return buildUpcomingLocalDates(count);
 }
 
 export const BookingFlow: React.FC<BookingFlowProps> = ({

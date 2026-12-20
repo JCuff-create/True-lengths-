@@ -1,4 +1,5 @@
 import { Stylist, WeekdayKey, WeeklyAvailability } from '../types';
+import { parseDateOnlyLocal } from './calendarDate';
 
 export const WEEKDAYS: { key: WeekdayKey; label: string; shortLabel: string }[] = [
   { key: 'monday', label: 'Monday', shortLabel: 'Mon' },
@@ -33,7 +34,7 @@ export function normalizeWeeklyAvailability(
 }
 
 export function weekdayKeyForDate(dateString: string): WeekdayKey {
-  const date = new Date(`${dateString}T12:00:00`);
+  const date = parseDateOnlyLocal(dateString) || new Date(`${dateString}T12:00:00`);
   return (
     ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'] as WeekdayKey[]
   )[date.getDay()];

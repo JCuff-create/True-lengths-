@@ -23,6 +23,9 @@ Confirm these before any production change:
 8. Composite indexes exist for:
    - `appointments`: `salonId` + `status`
    - `appointments`: `customerId` + `salonId`
+   - `appointments`: `salonId` + `stylistId` + `date`
+   - `staffInvites`: `email` + `salonId`
+   - `staffInvites`: `salonId` + `email` + `status`
    - `giftCards`: `createdByUid` + `salonId`
    - `users`: the three salon/role/status composites already listed in `firestore.indexes.json`
 9. `firebase-tools@16.0.1` requires Node 22+ and Java 25 for the Firestore emulator. CI requests Java 25.
@@ -75,6 +78,27 @@ If the dry-run reports ambiguous records, stop. Resolve ownership by hand from s
 5. Keep production gift-card purchasing disabled. Do not set a processor webhook as a substitute for an integrated checkout.
 6. Keep using emulators for rules, storage, Auth, and enrollment tests. Do not point those tests at the live project.
 7. Run the legacy `salonId` dry-run on a staging export or emulator snapshot. Do not execute writes on production.
+8. Confirm the appointment overlap index and staff-invitation uniqueness indexes are declared in `firestore.indexes.json`. Do not deploy indexes from this remediation pass.
+
+## Index deployment, after separate approval
+
+These commands are prepared only. Do not run them from this pass.
+
+```bash
+# Read-only: list current indexes for the named database.
+npx firebase firestore:indexes --database ai-studio-truelengthssalon-3564fd68-a6c4-46b9-a5f3-006f83dc8618
+
+# After explicit approval, deploy indexes only, then wait until every new index is READY.
+npx firebase deploy --only firestore:indexes --project massive-ridge-298sv
+```
+
+Required new composites:
+
+- `appointments`: `salonId` ASC, `stylistId` ASC, `date` ASC — booking and owner reschedule overlap queries
+- `staffInvites`: `email` ASC, `salonId` ASC — stylist-removal cleanup
+- `staffInvites`: `salonId` ASC, `email` ASC, `status` ASC — pending-invitation uniqueness
+
+Production booking and invitation uniqueness must not be relied on until those indexes are `READY`. Emulator success is not production index evidence.
 
 ## Deploy order, after approval
 

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Appointment } from '../../types';
 import { Calendar as CalendarIcon, Clock, User, AlertCircle, X, RefreshCw } from 'lucide-react';
+import { formatDateOnlyParts } from '../../lib/calendarDate';
 
 interface MyAppointmentsProps {
   appointments: Appointment[];
@@ -76,10 +77,10 @@ export const MyAppointments: React.FC<MyAppointmentsProps> = ({
           </div>
         ) : (
           filteredAppointments.map((apt) => {
-            const dateObj = new Date(apt.date);
-            const monthStr = dateObj.toLocaleDateString('en-US', { month: 'short' }).toUpperCase();
-            const dayNum = dateObj.getDate();
-            const dayName = dateObj.toLocaleDateString('en-US', { weekday: 'short' }).toUpperCase();
+            const dateParts = formatDateOnlyParts(apt.date);
+            const monthStr = dateParts?.month || '---';
+            const dayNum = dateParts?.dayNum || '--';
+            const dayName = dateParts?.weekday || '---';
 
             return (
               <div
