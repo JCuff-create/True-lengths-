@@ -11,7 +11,7 @@ This checklist is for a later controlled single-salon pilot decision. Completing
 | Previously verified IA-01..IA-06 controls preserved | Done locally | Existing remediation suites still passed |
 | Gift-card purchasing remains disabled in production | Done | Production checkout stays fail closed |
 | Complete local suite | Done | Lint, unit, security, rules, storage, Auth, AI rules, secrets, audit, build |
-| Hosted `verify` and `security` on the updated commit | Pending | Wait for GitHub checks after push |
+| Hosted `verify` and `security` on the updated commit | Done | Both checks SUCCESS on `b9a2604` |
 | Independent verification of the updated release commit | Pending | Request a fresh independent reassessment |
 | `main` requires an approving review (IA-14) | Remaining | Do not change protection without approval |
 | Reviewed `salonId` migration | Remaining | Dry-run only; no live migration |
