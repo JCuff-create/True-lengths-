@@ -7,6 +7,7 @@ This report covers the four confirmed findings from `THIRD_INDEPENDENT_SECURITY_
 | Branch | `security/commercial-audit-20261219` |
 | Pull request | https://github.com/JCuff-create/True-lengths-/pull/23 |
 | Baseline commit | `cfbef20b4717bc7defdab2fdfe177e3736dc6393` |
+| Remediation commit | `087d5dd940e17abd5ed2f9f69d80154b09e9e9f1` |
 | Source of truth | Third independent audit report |
 | Production writes | None |
 | Merge / deploy | Not performed |
@@ -70,6 +71,7 @@ Passing fail-before cases: existing membership preserved under concurrent enroll
 | Third-audit Auth API | 10 passed, 0 failed |
 | AI rules | 15 passed |
 | Lint, secret scan, production audit, build | Passed |
+| Hosted `verify` and `security` on `087d5dd` | Both SUCCESS; third-audit Auth API 10 passed, 0 failed |
 
 Browser checks on the loopback emulator app confirmed the public salon signup page, owner public URL display, and staff gift-card redemption. Production gift-card purchasing remained disabled.
 
