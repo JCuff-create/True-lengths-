@@ -59,6 +59,10 @@ function enrollmentStore(link: Record<string, unknown>) {
         update(ref: { path: string }, data: Record<string, unknown>) {
           store.set(ref.path, { ...(store.get(ref.path) || {}), ...data });
         },
+        create(ref: { path: string }, data: Record<string, unknown>) {
+          if (store.has(ref.path)) throw Object.assign(new Error('already exists'), { code: 6 });
+          store.set(ref.path, data);
+        },
       };
       return fn(tx);
     },
@@ -173,6 +177,7 @@ test('booking links must not enroll an unverified account', async () => {
     salonId: 'salon-a',
     type: 'booking',
     status: 'active',
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
   });
   const handlers = createEnrollmentHandlers({
     db: db as any,
@@ -194,6 +199,7 @@ test('booking links must not remain reusable after the first enrollment', async 
     salonId: 'salon-a',
     type: 'booking',
     status: 'active',
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
   });
   const first = createEnrollmentHandlers({
     db: db as any,

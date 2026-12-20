@@ -37,6 +37,7 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
     reactivateStylistAccount,
     permanentlyRemoveStylist,
     createStaffInvite,
+    userProfile,
     createSalonBookingLink,
     createCustomerInvite,
     revokeEnrollmentLink,
@@ -245,8 +246,13 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
           <div className="bg-white border border-[#B68A4C]/30 rounded-2xl p-4 space-y-3 shadow-xs">
             <h3 className="font-serif font-bold text-[#2D2D2D]">Customer enrollment</h3>
             <p className="text-[11px] text-gray-500">
-              New customers join this salon only through a booking link or invitation. Existing accounts keep their current membership.
+              Share the permanent public salon URL from the marketing website. Privileged booking links and invitations remain separate, expiring credentials. Existing accounts keep their current membership.
             </p>
+            {userProfile?.salonId && (
+              <p className="text-[11px] break-all text-[#2D2D2D]">
+                {`${window.location.origin}/?salon=${userProfile.salonId}`}
+              </p>
+            )}
             <div className="flex flex-col sm:flex-row gap-2">
               <button
                 type="button"

@@ -56,6 +56,7 @@ import { WelcomeAuthView } from './components/auth/WelcomeAuthView';
 import { RoleLoadingView } from './components/auth/RoleLoadingView';
 import { AccountPendingView } from './components/auth/AccountPendingView';
 import { StaffApprovalManager } from './components/owner/StaffApprovalManager';
+import { GiftCardRedemption } from './components/common/GiftCardRedemption';
 import { useSalonStore } from './hooks/useSalonStore';
 import { db } from './lib/firebase';
 import { isLowStock } from './lib/inventory';
@@ -762,6 +763,8 @@ function SalonAppContent() {
             {currentView === 'formulas' && (
               <HairFormulaManager formulas={formulas} onSaveFormula={handleSaveFormula} />
             )}
+
+            {currentView === 'gift_cards' && <GiftCardRedemption />}
           </>
         )}
 
@@ -815,12 +818,14 @@ function SalonAppContent() {
             {currentView === 'marketing' && <MarketingAI key={firebaseUser.uid} />}
 
             {currentView === 'owner_ai' && <OwnerAIAssistant metrics={metrics} />}
+
+            {currentView === 'gift_cards' && <GiftCardRedemption />}
           </>
         )}
       </main>
 
       <nav className="fixed bottom-0 left-0 right-0 z-40 bg-[#FAF8F5]/95 backdrop-blur-md border-t border-[#B68A4C]/20 py-2 px-4">
-        <div className="max-w-md mx-auto flex items-center justify-around">
+        <div className="max-w-md mx-auto flex items-center justify-around overflow-x-auto gap-2">
           {effectiveRole === 'customer' && (
             <>
               <button onClick={() => setCurrentView('home')} className={`flex flex-col items-center gap-1 text-[10px] font-semibold transition-all ${currentView === 'home' ? 'text-[#8B5E34]' : 'text-[#2D2D2D]/60 hover:text-[#2D2D2D]'}`}>
@@ -850,6 +855,9 @@ function SalonAppContent() {
               <button onClick={() => setCurrentView('formulas')} className={`flex flex-col items-center gap-1 text-[10px] font-semibold transition-all ${currentView === 'formulas' ? 'text-[#8B5E34]' : 'text-[#2D2D2D]/60'}`}>
                 <FileText className="w-5 h-5" /><span>Formulas</span>
               </button>
+              <button onClick={() => setCurrentView('gift_cards')} className={`flex flex-col items-center gap-1 text-[10px] font-semibold transition-all ${currentView === 'gift_cards' ? 'text-[#8B5E34]' : 'text-[#2D2D2D]/60'}`}>
+                <Gift className="w-5 h-5" /><span>Gift Cards</span>
+              </button>
             </>
           )}
 
@@ -872,6 +880,9 @@ function SalonAppContent() {
               </button>
               <button onClick={() => setCurrentView('owner_ai')} className={`flex flex-col items-center gap-1 text-[10px] font-semibold transition-all ${currentView === 'owner_ai' ? 'text-[#8B5E34]' : 'text-[#2D2D2D]/60'}`}>
                 <Crown className="w-5 h-5" /><span>AI Advisor</span>
+              </button>
+              <button onClick={() => setCurrentView('gift_cards')} className={`flex flex-col items-center gap-1 text-[10px] font-semibold transition-all ${currentView === 'gift_cards' ? 'text-[#8B5E34]' : 'text-[#2D2D2D]/60'}`}>
+                <Gift className="w-5 h-5" /><span>Gift Cards</span>
               </button>
             </>
           )}

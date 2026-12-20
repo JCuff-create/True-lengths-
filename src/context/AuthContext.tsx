@@ -43,7 +43,8 @@ interface AuthContextType {
     name: string;
     phone?: string;
     hairType?: string;
-    enrollmentCode: string;
+    enrollmentCode?: string;
+    publicSalonId?: string;
   }) => Promise<void>;
   signUpStaff: (data: {
     email: string;
@@ -294,21 +295,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     name: string;
     phone?: string;
     hairType?: string;
-    enrollmentCode: string;
+    enrollmentCode?: string;
+    publicSalonId?: string;
   }) => {
     setLoading(true);
     setAuthError(null);
     provisioningRef.current = true;
     let createdUser: User | null = null;
     try {
-      const enrollmentCode = data.enrollmentCode.trim().toUpperCase();
-      if (!enrollmentCode) throw new Error('A salon booking link or invitation is required.');
+      const enrollmentCode = String(data.enrollmentCode || '').trim().toUpperCase();
+      const publicSalonId = String(data.publicSalonId || '').trim();
+      if (!enrollmentCode && !publicSalonId) throw new Error('A public salon URL, booking link, or invitation is required.');
+      if (enrollmentCode && publicSalonId) throw new Error('Use either a public salon URL or a privileged enrollment credential.');
       const userCred = await createUserWithEmailAndPassword(auth, data.email, data.pass);
       createdUser = userCred.user;
       await sendEmailVerification(userCred.user);
       writePendingSignup({
         kind: 'customer',
         enrollmentCode,
+        publicSalonId,
         name: data.name,
         phone: data.phone || '',
         hairType: data.hairType || '4C - High Density Coily',
@@ -525,7 +530,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({
-            enrollmentCode: pending.enrollmentCode,
+            ...(pending.publicSalonId ? { publicSalonId: pending.publicSalonId } : { enrollmentCode: pending.enrollmentCode }),
             name: pending.name,
             phone: pending.phone || '',
             hairType: pending.hairType || '4C - High Density Coily',

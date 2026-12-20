@@ -109,7 +109,7 @@ export async function runIndependentRemediationChecks(testEnv, check) {
       assert.equal(response.status, 403);
     });
     await check('IA-04 redemption writes an immutable ledger row and reduces the balance atomically', async () => {
-      const response = await request('/redeem', { uid: 'rm-stylist', body: { cardId: 'rm-card', amount: 40 } });
+      const response = await request('/redeem', { uid: 'rm-stylist', body: { cardId: 'rm-card', amount: 40, idempotencyKey: 'rm-redeem-40' } });
       assert.equal(response.status, 200);
       const payload = await response.json();
       const card = (await db.doc('giftCards/rm-card').get()).data();

@@ -37,6 +37,7 @@ export const WelcomeAuthView: React.FC = () => {
   const [hairType, setHairType] = useState('4C - High Density Coily');
   const [inviteCode, setInviteCode] = useState('');
   const [enrollmentCode, setEnrollmentCode] = useState('');
+  const [publicSalonId, setPublicSalonId] = useState('');
   const [enrollmentSalon, setEnrollmentSalon] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [passwordVisible, setPasswordVisible] = useState(false);
@@ -61,6 +62,26 @@ export const WelcomeAuthView: React.FC = () => {
         .then((response) => response.ok ? response.json() : null)
         .then((payload) => setEnrollmentSalon(payload?.salonName || null))
         .catch(() => setEnrollmentSalon(null));
+    }
+    const publicSalon = params.get('salon');
+    if (publicSalon && !salonLink) {
+      const normalized = publicSalon.trim();
+      setPublicSalonId(normalized);
+      setMode('register_customer');
+      fetch(`/api/public/salons/${encodeURIComponent(normalized)}`)
+        .then((response) => response.ok ? response.json() : null)
+        .then((payload) => {
+          if (!payload?.salonId) {
+            setPublicSalonId('');
+            setEnrollmentSalon(null);
+            return;
+          }
+          setEnrollmentSalon(payload.salonName || null);
+        })
+        .catch(() => {
+          setPublicSalonId('');
+          setEnrollmentSalon(null);
+        });
     }
   }, []);
 
@@ -91,7 +112,8 @@ export const WelcomeAuthView: React.FC = () => {
           name: fullName,
           phone,
           hairType,
-          enrollmentCode
+          enrollmentCode: publicSalonId ? undefined : enrollmentCode,
+          publicSalonId: publicSalonId || undefined,
         });
       } else if (mode === 'staff_login') {
         if (staffAction === 'login') {
@@ -202,7 +224,9 @@ export const WelcomeAuthView: React.FC = () => {
               <span>
                 {enrollmentSalon
                   ? `Create your customer account for ${enrollmentSalon}.`
-                  : 'Create your customer account with the salon booking link or invitation from that salon.'}
+                  : publicSalonId
+                    ? 'Create your customer account from this salon’s public booking URL.'
+                    : 'Create your customer account with the salon booking link or invitation from that salon.'}
               </span>
             )}
             {mode === 'staff_login' && (
@@ -386,7 +410,20 @@ export const WelcomeAuthView: React.FC = () => {
                   </div>
                 </div>
 
-                {mode === 'register_customer' && <div>
+                {mode === 'register_customer' && publicSalonId && <div>
+                  <label className="block text-xs font-semibold text-[#2D2D2D] mb-1">Public salon</label>
+                  <input
+                    type="text"
+                    value={publicSalonId}
+                    readOnly
+                    className="w-full px-3 py-2 bg-[#F4F1EC] border border-[#B68A4C]/30 rounded-xl text-xs text-[#2D2D2D]"
+                  />
+                  <p className="text-[10px] text-gray-500 mt-1">
+                    This public salon URL creates a customer account only. Existing accounts keep their current salon.
+                  </p>
+                </div>}
+
+                {mode === 'register_customer' && !publicSalonId && <div>
                   <label className="block text-xs font-semibold text-[#2D2D2D] mb-1">Salon booking link or invitation</label>
                   <div className="relative">
                     <KeyRound className="w-4 h-4 text-[#B68A4C] absolute left-3 top-2.5" />

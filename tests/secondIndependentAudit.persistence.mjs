@@ -88,6 +88,7 @@ await db.doc('salonEnrollmentLinks/CI-SECONDUNV').set({
 });
 await db.doc('salonEnrollmentLinks/BK-SECOND01').set({
   linkId: 'BK-SECOND01', salonId: 'salon-b', type: 'booking', status: 'active',
+  expiresAt: new Date(Date.now() + 86400000).toISOString(),
 });
 
 const verifyToken = (token) => auth.verifyIdToken(token, true);
@@ -192,8 +193,8 @@ await check('customer B cannot redeem or adjust salon A gift cards', async () =>
 
 await check('concurrent gift card redemptions cannot overspend', async () => {
   const [one, two] = await Promise.all([
-    request('/api/gift-cards/redeem', { token: identities.stylistA.token, body: { cardId: 'gc-a', amount: 60 } }),
-    request('/api/gift-cards/redeem', { token: identities.ownerA.token, body: { cardId: 'gc-a', amount: 60 } }),
+    request('/api/gift-cards/redeem', { token: identities.stylistA.token, body: { cardId: 'gc-a', amount: 60, idempotencyKey: 'overspend-stylist-a' } }),
+    request('/api/gift-cards/redeem', { token: identities.ownerA.token, body: { cardId: 'gc-a', amount: 60, idempotencyKey: 'overspend-owner-a' } }),
   ]);
   const statuses = [one.status, two.status].sort();
   assert.deepEqual(statuses, [200, 409]);
@@ -203,8 +204,12 @@ await check('concurrent gift card redemptions cannot overspend', async () => {
 
 await check('retried gift card redemption without an idempotency key must not debit twice', async () => {
   const before = (await db.doc('giftCards/gc-b').get()).data().currentBalance;
-  const first = await request('/api/gift-cards/redeem', { token: identities.stylistB.token, body: { cardId: 'gc-b', amount: 15 } });
-  const retry = await request('/api/gift-cards/redeem', { token: identities.stylistB.token, body: { cardId: 'gc-b', amount: 15 } });
+  const missing = await request('/api/gift-cards/redeem', { token: identities.stylistB.token, body: { cardId: 'gc-b', amount: 15 } });
+  assert.equal(missing.status, 400);
+  assert.equal((await db.doc('giftCards/gc-b').get()).data().currentBalance, before);
+  const body = { cardId: 'gc-b', amount: 15, idempotencyKey: 'retry-salon-b-15' };
+  const first = await request('/api/gift-cards/redeem', { token: identities.stylistB.token, body });
+  const retry = await request('/api/gift-cards/redeem', { token: identities.stylistB.token, body });
   assert.equal(first.status, 200);
   assert.equal(retry.status, 200);
   const after = (await db.doc('giftCards/gc-b').get()).data().currentBalance;

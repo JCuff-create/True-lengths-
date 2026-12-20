@@ -106,6 +106,7 @@ const accountAccess = createAccountAccessHandlers({
 app.post('/api/enrollment/booking-links', rateLimit('enrollment-link', 10), enrollment.createBookingLink);
 app.post('/api/enrollment/customer-invites', rateLimit('enrollment-invite', 10), enrollment.createCustomerInvite);
 app.get('/api/enrollment/links/:linkId', rateLimit('enrollment-read', 30), enrollment.readBookingLink);
+app.get('/api/public/salons/:salonId', rateLimit('public-salon', 60), enrollment.readPublicSalon);
 app.post('/api/enrollment/links/:linkId/revoke', rateLimit('enrollment-revoke', 10), enrollment.revokeEnrollmentLink);
 app.post('/api/enrollment/customer', rateLimit('enrollment-customer', 10), enrollment.registerCustomer);
 app.get('/api/public/stylists', rateLimit('public-stylists', 60), createPublicStylistHandler(adminDb));

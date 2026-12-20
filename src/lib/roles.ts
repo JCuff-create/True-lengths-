@@ -38,7 +38,7 @@ const CUSTOMER_VIEWS = new Set([
   'gallery',
   'loyalty',
 ]);
-const STYLIST_VIEWS = new Set(['stylist_schedule', 'formulas']);
+const STYLIST_VIEWS = new Set(['stylist_schedule', 'formulas', 'gift_cards']);
 const OWNER_VIEWS = new Set([
   'owner_dashboard',
   'portfolio',
@@ -46,6 +46,7 @@ const OWNER_VIEWS = new Set([
   'inventory',
   'marketing',
   'owner_ai',
+  'gift_cards',
 ]);
 
 export function isViewAllowedForPortal(portal: UserRole, view: string): boolean {

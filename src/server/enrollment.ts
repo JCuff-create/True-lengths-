@@ -27,11 +27,9 @@ function expiresAtMs(value: unknown): number | null {
   return Number.NaN;
 }
 
-function invitationExpired(link: { expiresAt?: unknown; type?: unknown }) {
+function credentialExpired(link: { expiresAt?: unknown }) {
   const expires = expiresAtMs(link.expiresAt);
-  // Customer invitations without an expiry are legacy credentials and fail closed.
-  // Booking links issued before this change may lack expiresAt; new links always receive one.
-  if (expires == null) return link.type !== 'booking';
+  if (expires == null) return true;
   return !Number.isFinite(expires) || expires <= Date.now();
 }
 
@@ -52,6 +50,35 @@ async function actorFrom(req: { header: (name: string) => string | undefined }, 
 function verifiedEmail(decoded: { email?: string; email_verified?: boolean }) {
   const email = typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : '';
   return decoded.email_verified === true && email ? email : '';
+}
+
+function customerProfile(uid: string, email: string, salonId: string, input: {
+  name: string;
+  phone: string;
+  hairType: string;
+  enrollmentCode?: string;
+  publicSalonId?: string;
+}) {
+  return {
+    id: uid,
+    uid,
+    name: input.name,
+    email,
+    phone: input.phone,
+    hairType: input.hairType,
+    avatar: '',
+    notes: '',
+    role: 'customer',
+    status: 'active',
+    salonId,
+    loyaltyPoints: 0,
+    loyaltyTier: 'Gold',
+    memberSince: new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
+    ...(input.enrollmentCode ? { enrollmentCode: input.enrollmentCode } : {}),
+    ...(input.publicSalonId ? { publicSalonId: input.publicSalonId } : {}),
+    createdAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp(),
+  };
 }
 
 export function createEnrollmentHandlers(options: Options) {
@@ -81,11 +108,23 @@ export function createEnrollmentHandlers(options: Options) {
     const linkId = String(req.params.linkId || '').trim().toUpperCase();
     if (!LINK.test(linkId)) return res.status(400).json({ error: 'A valid salon booking link is required.' });
     const link = (await options.db.doc(`salonEnrollmentLinks/${linkId}`).get()).data();
-    if (!link || link.status !== 'active' || typeof link.salonId !== 'string' || !ID.test(link.salonId) || invitationExpired(link)) {
+    if (!link || link.status !== 'active' || typeof link.salonId !== 'string' || !ID.test(link.salonId) || credentialExpired(link)) {
       return res.status(404).json({ error: 'This salon booking link is invalid or unavailable.' });
     }
     const salon = (await options.db.doc(`salons/${link.salonId}`).get()).data();
     return res.json({ linkId, salonName: typeof salon?.name === 'string' ? salon.name : 'Salon' });
+  };
+
+  const readPublicSalon: RequestHandler = async (req, res) => {
+    const salonId = String(req.params.salonId || '').trim();
+    if (!ID.test(salonId)) return res.status(400).json({ error: 'A valid salon is required.' });
+    const salon = (await options.db.doc(`salons/${salonId}`).get()).data();
+    if (!salon) return res.status(404).json({ error: 'This salon is invalid or unavailable.' });
+    return res.json({
+      salonId,
+      salonName: typeof salon.name === 'string' ? salon.name : 'Salon',
+      path: `/?salon=${salonId}`,
+    });
   };
 
   const revokeEnrollmentLink: RequestHandler = async (req, res) => {
@@ -145,34 +184,58 @@ export function createEnrollmentHandlers(options: Options) {
   const registerCustomer: RequestHandler = async (req, res) => {
     const decoded = await actorFrom(req, options);
     if (!decoded || !ID.test(decoded.uid)) return res.status(401).json({ error: 'Sign in again before creating a salon profile.' });
-    const existing = await options.db.doc(`users/${decoded.uid}`).get();
-    if (existing.exists) {
-      const profile = existing.data() || {};
-      return res.json({ ok: true, preserved: true, salonId: profile.salonId, role: profile.role, status: profile.status });
-    }
     const email = verifiedEmail(decoded);
     if (!email) {
       return res.status(403).json({ error: 'Verify this email address before joining a salon.' });
     }
-    const linkId = String(req.body?.enrollmentCode || '').trim().toUpperCase();
+    const enrollmentCode = String(req.body?.enrollmentCode || '').trim().toUpperCase();
+    const publicSalonId = String(req.body?.publicSalonId || '').trim();
     const name = String(req.body?.name || '').trim();
     const phone = String(req.body?.phone || '').trim();
     const hairType = String(req.body?.hairType || '').trim();
-    if (!LINK.test(linkId) || !name || name.length > 120 || phone.length > 40 || hairType.length > 100) {
+    if (!name || name.length > 120 || phone.length > 40 || hairType.length > 100) {
+      return res.status(400).json({ error: 'A valid salon and profile details are required.' });
+    }
+    if (req.body?.salonId != null || req.body?.role != null || req.body?.status != null) {
+      return res.status(400).json({ error: 'Salon membership and account privileges are assigned by the server.' });
+    }
+    if (Boolean(enrollmentCode) === Boolean(publicSalonId)) {
+      return res.status(400).json({ error: 'Use either a public salon URL or a privileged enrollment credential.' });
+    }
+    if (enrollmentCode && !LINK.test(enrollmentCode)) {
       return res.status(400).json({ error: 'A valid salon booking link and profile details are required.' });
     }
-    if (req.body?.salonId != null) {
-      return res.status(400).json({ error: 'Salon membership is assigned by the booking link.' });
+    if (publicSalonId && !ID.test(publicSalonId)) {
+      return res.status(400).json({ error: 'A valid public salon identifier is required.' });
     }
-    const linkRef = options.db.doc(`salonEnrollmentLinks/${linkId}`);
+
+    const userRef = options.db.doc(`users/${decoded.uid}`);
     try {
-      const salonId = await options.db.runTransaction(async (transaction) => {
+      const result = await options.db.runTransaction(async (transaction) => {
+        const userSnap = await transaction.get(userRef);
+        if (userSnap.exists) {
+          const profile = userSnap.data() || {};
+          return { preserved: true, salonId: profile.salonId, role: profile.role, status: profile.status };
+        }
+
+        if (publicSalonId) {
+          const salonSnap = await transaction.get(options.db.doc(`salons/${publicSalonId}`));
+          if (!salonSnap.exists) {
+            throw Object.assign(new Error('This salon is invalid or unavailable.'), { status: 404 });
+          }
+          transaction.create(userRef, customerProfile(decoded.uid, email, publicSalonId, {
+            name, phone, hairType, publicSalonId,
+          }));
+          return { preserved: false, salonId: publicSalonId, role: 'customer', status: 'active' };
+        }
+
+        const linkRef = options.db.doc(`salonEnrollmentLinks/${enrollmentCode}`);
         const linkSnap = await transaction.get(linkRef);
         const link = linkSnap.data();
         if (!linkSnap.exists || link?.status !== 'active' || typeof link.salonId !== 'string' || !ID.test(link.salonId)) {
           throw Object.assign(new Error('This salon booking link is invalid or unavailable.'), { status: 404 });
         }
-        if (invitationExpired(link)) {
+        if (credentialExpired(link)) {
           throw Object.assign(new Error('This salon invitation has expired.'), { status: 403 });
         }
         if (link.type === 'invite') {
@@ -182,33 +245,21 @@ export function createEnrollmentHandlers(options: Options) {
         } else if (link.type !== 'booking') {
           throw Object.assign(new Error('This salon booking link is invalid or unavailable.'), { status: 404 });
         }
-        transaction.set(options.db.doc(`users/${decoded.uid}`), {
-          id: decoded.uid,
-          uid: decoded.uid,
-          name,
-          email,
-          phone,
-          hairType,
-          avatar: '',
-          notes: '',
-          role: 'customer',
-          status: 'active',
-          salonId: link.salonId,
-          loyaltyPoints: 0,
-          loyaltyTier: 'Gold',
-          memberSince: new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
-          enrollmentCode: linkId,
-          createdAt: FieldValue.serverTimestamp(),
-          updatedAt: FieldValue.serverTimestamp(),
-        });
+        transaction.create(userRef, customerProfile(decoded.uid, email, link.salonId, {
+          name, phone, hairType, enrollmentCode,
+        }));
         transaction.update(linkRef, { status: 'used', usedByUid: decoded.uid, updatedAt: FieldValue.serverTimestamp() });
-        return link.salonId as string;
+        return { preserved: false, salonId: link.salonId as string, role: 'customer', status: 'active' };
       });
-      return res.json({ ok: true, preserved: false, salonId, role: 'customer', status: 'active' });
+      return res.json({ ok: true, ...result });
     } catch (error: any) {
+      if (error?.code === 6 || error?.code === 'already-exists') {
+        const profile = (await userRef.get()).data() || {};
+        return res.json({ ok: true, preserved: true, salonId: profile.salonId, role: profile.role, status: profile.status });
+      }
       return res.status(error.status || 500).json({ error: error.message || 'Salon enrollment failed.' });
     }
   };
 
-  return { createBookingLink, createCustomerInvite, readBookingLink, registerCustomer, revokeEnrollmentLink };
+  return { createBookingLink, createCustomerInvite, readBookingLink, readPublicSalon, registerCustomer, revokeEnrollmentLink };
 }
