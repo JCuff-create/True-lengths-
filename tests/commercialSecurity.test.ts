@@ -23,6 +23,8 @@ test('public stylist responses omit commission and other confidential fields', (
   assert.equal(published.email, undefined);
   assert.equal(published.phone, undefined);
   assert.equal(published.notes, undefined);
+  assert.equal(published.avatar, '');
+  assert.equal(JSON.stringify(published).includes('example.com'), false);
   assert.equal(published.name, 'Amina');
   assert.equal(published.salonId, 'salon-a');
   assert.deepEqual(

@@ -46,7 +46,44 @@ export async function runCommercialSecurityChecks(testEnv, check) {
     name: 'Stylist B',
     roleTitle: 'Stylist',
     commissionRate: 0.4,
+    email: 'stylistb@example.com',
+    avatar: 'https://firebasestorage.googleapis.com/v0/b/bucket/o/users%2Fsalon-b-stylist%2Favatar?alt=media&token=private-b',
     salonId: 'salon-b',
+    active: true,
+  });
+  await db.doc('publicStylists/salon-a-stylist').set({
+    id: 'salon-a-stylist',
+    name: 'Stylist A',
+    roleTitle: 'Stylist',
+    bio: 'Cuts',
+    avatar: 'https://firebasestorage.googleapis.com/v0/b/bucket/o/users%2Fsalon-a-stylist%2Favatar?alt=media&token=private-a',
+    commissionRate: 0.99,
+    email: 'leak-a@example.com',
+    phone: '555-0199',
+    notes: 'private note',
+    salonId: 'salon-a',
+    active: true,
+  });
+  await db.doc('publicStylists/salon-b-stylist').set({
+    id: 'salon-b-stylist',
+    name: 'Stylist B',
+    avatar: 'https://images.unsplash.com/photo-public-stylist',
+    salonId: 'salon-b',
+    active: true,
+  });
+  await db.doc('publicStylists/inactive-a').set({
+    id: 'inactive-a',
+    name: 'Inactive A',
+    salonId: 'salon-a',
+    active: false,
+  });
+  await db.doc('stylists/private-only').set({
+    id: 'private-only',
+    name: 'Private Only',
+    commissionRate: 0.77,
+    email: 'private-only@example.com',
+    avatar: 'https://firebasestorage.googleapis.com/v0/b/bucket/o/users%2Fprivate-only%2Favatar?alt=media&token=private-only',
+    salonId: 'salon-a',
     active: true,
   });
   const futureExpiry = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
@@ -188,8 +225,15 @@ export async function runCommercialSecurityChecks(testEnv, check) {
       assert.equal(b.stylists.length, 1);
       assert.equal(a.stylists[0].commissionRate, undefined);
       assert.equal(a.stylists[0].email, undefined);
+      assert.equal(a.stylists[0].phone, undefined);
+      assert.equal(a.stylists[0].notes, undefined);
+      assert.equal(a.stylists[0].avatar, '');
+      assert.equal(JSON.stringify(a).includes('token='), false);
+      assert.equal(JSON.stringify(a).includes('private-only'), false);
+      assert.equal(a.stylists.some((stylist) => stylist.name === 'Private Only' || stylist.name === 'Inactive A'), false);
       assert.equal(a.stylists[0].name, 'Stylist A');
       assert.equal(b.stylists[0].name, 'Stylist B');
+      assert.equal(b.stylists[0].avatar, 'https://images.unsplash.com/photo-public-stylist');
       assert.equal((await db.doc('stylists/salon-a-stylist').get()).data().commissionRate, 0.62);
     });
 

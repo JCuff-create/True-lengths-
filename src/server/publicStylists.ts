@@ -8,7 +8,7 @@ export function createPublicStylistHandler(db: Firestore): RequestHandler {
   return async (req, res) => {
     const salonId = String(req.query.salonId || '').trim();
     if (!ID.test(salonId)) return res.status(400).json({ error: 'A valid salon is required.' });
-    const snapshot = await db.collection('stylists').where('salonId', '==', salonId).limit(201).get();
+    const snapshot = await db.collection('publicStylists').where('salonId', '==', salonId).limit(201).get();
     if (snapshot.size > 200) return res.status(503).json({ error: 'This salon directory is too large to publish.' });
     const stylists = snapshot.docs
       .map((doc) => publicStylistResponse(doc.data() as Record<string, unknown>, doc.id))

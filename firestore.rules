@@ -274,12 +274,21 @@ service cloud.firestore {
       allow delete: if isActiveOwner() && sameSalon(resource.data);
     }
 
+    function publishablePublicAvatar(value) {
+      return value is string && (
+        value == ''
+        || value.matches('https://images\\.unsplash\\.com/[^\\s]+')
+        || value.matches('https://firebasestorage\\.googleapis\\.com/v0/b/[^/\\s]+/o/public%2Fstylists%2F[A-Za-z0-9_-]+%2Favatar\\?alt=media')
+      );
+    }
+
     function publicStylistWrite() {
       return request.resource.data.keys().hasOnly([
           'id', 'name', 'roleTitle', 'bio', 'avatar', 'rating', 'totalReviews',
           'specialties', 'active', 'weeklyAvailability', 'salonId', 'updatedAt'
         ])
         && request.resource.data.salonId == memberSalon()
+        && (!('avatar' in request.resource.data) || publishablePublicAvatar(request.resource.data.avatar))
         && !request.resource.data.keys().hasAny(['commissionRate', 'email', 'phone', 'notes']);
     }
 
