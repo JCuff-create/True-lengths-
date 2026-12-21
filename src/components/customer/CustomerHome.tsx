@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Service, GalleryItem, Appointment, UserProfile } from '../../types';
 import { Calendar, Sparkles, ChevronRight, Clock, Star, ArrowRight, ArrowUpRight } from 'lucide-react';
 import { PortfolioDetailModal } from './PortfolioDetailModal';
+import { formatDateOnlyParts } from '../../lib/calendarDate';
 
 interface CustomerHomeProps {
   user: UserProfile;
@@ -110,8 +111,8 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
         <div className="bg-[#FAF8F5] border border-[#B68A4C]/30 rounded-2xl p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start space-x-4">
             <div className="w-12 h-12 rounded-xl bg-[#8B5E34]/10 border border-[#8B5E34]/20 flex flex-col items-center justify-center text-[#8B5E34] font-serif font-bold text-sm shrink-0">
-              <span className="text-[10px] uppercase font-sans font-medium text-[#B68A4C]">MAY</span>
-              <span>24</span>
+              <span className="text-[10px] uppercase font-sans font-medium text-[#B68A4C]">{formatDateOnlyParts(upcomingAppointment.date)?.month || '---'}</span>
+              <span>{formatDateOnlyParts(upcomingAppointment.date)?.dayNum || '--'}</span>
             </div>
             <div>
               <div className="flex items-center gap-2">

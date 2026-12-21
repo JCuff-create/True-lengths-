@@ -1,17 +1,23 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { LoyaltyReward, GiftCard } from '../../types';
 import { Crown, Sparkles, Gift, Check, ArrowRight } from 'lucide-react';
+import { loyaltyProgress, type LoyaltyTier } from '../../lib/loyaltyPolicy';
+import type { RedemptionReceipt } from '../../lib/loyaltyClient';
 
 interface LoyaltyGiftCardsProps {
   loyaltyPoints: number;
+  loyaltyTier: LoyaltyTier;
+  lifetimePoints: number;
   rewards: LoyaltyReward[];
   giftCards: GiftCard[];
-  onRedeemReward: (reward: LoyaltyReward) => void;
-  onBuyGiftCard: (amount: number, recipientName: string) => void;
+  onRedeemReward: (reward: LoyaltyReward) => Promise<RedemptionReceipt>;
+  onBuyGiftCard: (amount: number, recipientName: string) => Promise<void> | void;
 }
 
 export const LoyaltyGiftCards: React.FC<LoyaltyGiftCardsProps> = ({
   loyaltyPoints,
+  loyaltyTier,
+  lifetimePoints,
   rewards,
   giftCards,
   onRedeemReward,
@@ -21,16 +27,52 @@ export const LoyaltyGiftCards: React.FC<LoyaltyGiftCardsProps> = ({
   const [gcAmount, setGcAmount] = useState<number>(100);
   const [recipient, setRecipient] = useState<string>('');
   const [isPurchased, setIsPurchased] = useState<boolean>(false);
+  const [redeeming, setRedeeming] = useState<string | null>(null);
+  const [purchaseEnabled, setPurchaseEnabled] = useState(false);
+  const [purchaseReason, setPurchaseReason] = useState('Gift card purchasing is disabled until a payment processor is integrated.');
+  const [rewardError, setRewardError] = useState<string | null>(null);
+  const [rewardConfirmation, setRewardConfirmation] = useState<string | null>(null);
+  const progress = loyaltyProgress(Math.max(lifetimePoints, loyaltyTier === 'Diamond' ? 1000 : loyaltyTier === 'Platinum' ? 500 : 0));
+  const redeem = async (reward: LoyaltyReward) => {
+    if (redeeming) return;
+    setRedeeming(reward.id); setRewardError(null); setRewardConfirmation(null);
+    try {
+      const receipt = await onRedeemReward(reward);
+      setRewardConfirmation(`${receipt.rewardTitle} redeemed for ${receipt.pointsSpent} points. Your receipt is in your notification inbox.`);
+    } catch (error) { setRewardError(error instanceof Error ? error.message : 'Redemption was not confirmed. Please retry the same reward.'); }
+    finally { setRedeeming(null); }
+  };
 
-  const handleBuy = (e: React.FormEvent) => {
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/gift-cards/availability')
+      .then((response) => response.json())
+      .then((payload) => {
+        if (cancelled) return;
+        setPurchaseEnabled(Boolean(payload.purchaseEnabled));
+        if (typeof payload.reason === 'string' && payload.reason) setPurchaseReason(payload.reason);
+      })
+      .catch(() => {
+        if (!cancelled) setPurchaseEnabled(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleBuy = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!recipient.trim()) return;
-    onBuyGiftCard(gcAmount, recipient);
-    setIsPurchased(true);
-    setTimeout(() => {
+    if (!purchaseEnabled || !recipient.trim()) return;
+    try {
+      await onBuyGiftCard(gcAmount, recipient);
+      setIsPurchased(true);
+      setTimeout(() => {
+        setIsPurchased(false);
+        setRecipient('');
+      }, 2000);
+    } catch {
       setIsPurchased(false);
-      setRecipient('');
-    }, 2000);
+    }
   };
 
   return (
@@ -75,7 +117,7 @@ export const LoyaltyGiftCards: React.FC<LoyaltyGiftCardsProps> = ({
             <div className="flex justify-between items-start">
               <div>
                 <span className="inline-flex items-center gap-1 bg-[#FAF8F5]/20 text-[#FAF8F5] text-[10px] font-bold px-3 py-1 rounded-full uppercase tracking-wider backdrop-blur-xs">
-                  <Crown className="w-3.5 h-3.5" /> Gold VIP Member
+                  <Crown className="w-3.5 h-3.5" /> {loyaltyTier} VIP Member
                 </span>
                 <h3 className="font-serif text-3xl font-bold mt-2">{loyaltyPoints} Points</h3>
               </div>
@@ -83,18 +125,20 @@ export const LoyaltyGiftCards: React.FC<LoyaltyGiftCardsProps> = ({
             </div>
 
             <p className="text-xs text-[#F4F1EC]/90 font-light leading-relaxed">
-              Earn 1 point for every $1 spent on appointments and haircare products at True Lengths.
+              Earn 1 point per full $1 on validated services when authorized staff mark the appointment completed. Booking alone does not earn points.
             </p>
 
             <div className="pt-2 border-t border-[#FAF8F5]/20 flex justify-between text-xs text-[#F4F1EC]/80">
-              <span>Next Tier: Platinum (500 pts)</span>
-              <span>150 pts to go</span>
+              <span>{progress.nextTier ? `Next Tier: ${progress.nextTier}` : 'Highest tier reached'}</span>
+              <span>{progress.nextTier ? `${progress.remaining} earned points to go` : 'Diamond member'}</span>
             </div>
           </div>
 
           {/* Available Rewards Catalog */}
           <div className="space-y-3">
             <h3 className="font-serif font-bold text-lg text-[#2D2D2D]">Redeemable Rewards</h3>
+            {rewardError && <p role="alert" className="text-sm text-red-700">{rewardError}</p>}
+            {rewardConfirmation && <p role="status" className="text-sm text-emerald-700">{rewardConfirmation}</p>}
 
             {rewards.length === 0 ? (
               <p className="text-xs text-[#2D2D2D]/60 bg-[#F4F1EC] p-4 rounded-xl">
@@ -118,15 +162,15 @@ export const LoyaltyGiftCards: React.FC<LoyaltyGiftCardsProps> = ({
                   </div>
 
                   <button
-                    onClick={() => canRedeem && onRedeemReward(reward)}
-                    disabled={!canRedeem}
+                    onClick={() => { if (canRedeem) void redeem(reward); }}
+                    disabled={!canRedeem || redeeming !== null}
                     className={`shrink-0 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
                       canRedeem
                         ? 'bg-[#8B5E34] text-[#FAF8F5] hover:bg-[#7A5A3A] shadow-xs'
                         : 'bg-[#F4F1EC] text-[#2D2D2D]/40 border border-[#B68A4C]/10 cursor-not-allowed'
                     }`}
                   >
-                    {canRedeem ? 'Redeem' : 'Need More Pts'}
+                    {redeeming === reward.id ? 'Redeeming…' : canRedeem ? 'Redeem' : 'Need More Pts'}
                   </button>
                 </div>
               );
@@ -174,6 +218,9 @@ export const LoyaltyGiftCards: React.FC<LoyaltyGiftCardsProps> = ({
             <p className="text-xs text-[#2D2D2D]/70">
               Gift a loved one a luxury silk press, custom balayage, or protective braided styling session.
             </p>
+            {!purchaseEnabled && (
+              <p className="text-xs text-[#8B5E34] bg-[#F4F1EC] p-3 rounded-xl">{purchaseReason}</p>
+            )}
 
             <form onSubmit={handleBuy} className="space-y-4">
               <div>
@@ -210,7 +257,7 @@ export const LoyaltyGiftCards: React.FC<LoyaltyGiftCardsProps> = ({
 
               <button
                 type="submit"
-                disabled={isPurchased}
+                disabled={isPurchased || !purchaseEnabled}
                 className="w-full bg-[#B68A4C] hover:bg-[#8B5E34] text-[#FAF8F5] font-bold py-3.5 rounded-xl shadow-md transition-all text-xs flex items-center justify-center gap-2"
               >
                 {isPurchased ? (

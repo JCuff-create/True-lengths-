@@ -52,12 +52,12 @@ export function createAiAccess(options: {
   const limits = options.limits || aiLimits(process.env);
   const now = options.now || Date.now;
   const profileActor = (uid: string, data: Record<string, unknown> | undefined): AiActor => {
-    // Missing statuses are supported only for legacy customer profiles.
-    if (!data || !['customer', 'stylist', 'owner'].includes(String(data.role)) ||
-      !(data.status === 'active' || (data.role === 'customer' && data.status === undefined))) {
+    if (!data || !['customer', 'stylist', 'owner'].includes(String(data.role)) || data.status !== 'active') {
       throw new AiAccessError(403, 'AI_ACCESS_DENIED', 'Your account does not have access to the AI service.');
     }
-    const salonId = data.salonId === undefined ? 'truelengths-main' : data.salonId;
+    // Missing membership is ambiguous, even for legacy accounts. Never infer
+    // another salon's data or quota bucket from a default.
+    const salonId = data.salonId;
     if (typeof salonId !== 'string' || !salonId.trim() || salonId.length > 128 || salonId.includes('/')) {
       throw new AiAccessError(403, 'AI_ACCESS_DENIED', 'Your salon membership could not be verified.');
     }

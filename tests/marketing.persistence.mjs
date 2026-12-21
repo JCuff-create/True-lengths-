@@ -45,6 +45,14 @@ export async function runMarketingChecks(testEnv, check) {
     return typeof value === 'function' ? value.bind(target) : value;
   } });
   app.post('/api/marketing/fail', createMarketingHandler({ db: failingStore, verifyToken, preview: false }));
+  const changedMembershipStore = new Proxy(db, { get(target, key) {
+    if (key === 'runTransaction') return async (work, settings) => {
+      await db.doc('users/mkt-old').update({ salonId: 'other-salon' });
+      return db.runTransaction(work, settings);
+    };
+    const value = Reflect.get(target, key); return typeof value === 'function' ? value.bind(target) : value;
+  } });
+  app.post('/api/marketing/membership-race', createMarketingHandler({ db: changedMembershipStore, verifyToken, preview: false }));
   const server = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -157,6 +165,20 @@ export async function runMarketingChecks(testEnv, check) {
       await assertFails(updateDoc(target, { read: 'true' }));
       await assertSucceeds(clearNotification(notification, customer));
       assert.equal((await getDoc(target)).exists(), false);
+    });
+    await check('marketing direct API ignores forged salon targeting and excludes missing or inactive membership', async () => {
+      const response = await post('send', { ...campaign, campaignId: randomUUID(), segment: 'All Customers', salonId: 'other-salon', recipientUid: 'mkt-outsider' });
+      assert.equal(response.status, 200); assert.equal((await response.json()).delivered, 2);
+      assert.equal((await db.collection('users/mkt-outsider/notifications').get()).size, 0);
+      assert.equal((await db.collection('users/mkt-new/notifications').get()).size, 0);
+    });
+    await check('marketing transaction revalidates recipient membership before creating any deliveries', async () => {
+      const id = randomUUID();
+      try {
+        assert.equal((await post('membership-race', { ...campaign, campaignId: id })).status, 403);
+        assert.equal((await db.doc(`users/mkt-old/notifications/${id}`).get()).exists, false);
+        assert.equal((await db.doc(`marketingCampaigns/mkt-owner_${id}`).get()).exists, false);
+      } finally { await db.doc('users/mkt-old').update({ salonId }); }
     });
   } finally {
     server.closeAllConnections();

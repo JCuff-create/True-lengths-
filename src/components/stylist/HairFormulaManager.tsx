@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { HairFormula } from '../../types';
 import { FileText, Plus, Save, User, Calendar, Check, X } from 'lucide-react';
+import { localTodayDateOnly } from '../../lib/calendarDate';
 
 interface HairFormulaManagerProps {
   formulas: HairFormula[];
@@ -29,7 +30,7 @@ export const HairFormulaManager: React.FC<HairFormulaManagerProps> = ({
       id: `f-${Date.now()}`,
       clientId: selectedClientId || '',
       clientName,
-      date: new Date().toISOString().split('T')[0],
+      date: localTodayDateOnly(),
       serviceName,
       baseFormula,
       developerVolume,

@@ -1,5 +1,5 @@
 import { InventoryItem, UserRole, UserStatus } from '../types';
-import { DEFAULT_SALON_ID, transactInventoryStock } from './salonStore';
+import { transactInventoryStock } from './salonStore';
 
 export type StockActor = {
   role?: UserRole;
@@ -26,6 +26,7 @@ const POSITIVE_QUANTITY = 'Enter a positive whole number of units received.';
 const INVALID_STOCK = 'This product has no valid stock count to update.';
 const MISSING_PRODUCT = 'This product is no longer in inventory.';
 const WRITE_FAILED = 'Unable to receive stock. The count was not changed.';
+const MISSING_SALON = 'Salon membership is required.';
 
 const KNOWN_RECEIVE_ERRORS = new Set([
   OWNER_ONLY,
@@ -33,6 +34,7 @@ const KNOWN_RECEIVE_ERRORS = new Set([
   POSITIVE_QUANTITY,
   INVALID_STOCK,
   MISSING_PRODUCT,
+  MISSING_SALON,
 ]);
 
 export function readNonnegativeNumber(value: unknown): number | null {
@@ -95,10 +97,9 @@ export function assertOwnerCanReceiveStock(actor: StockActor, itemSalonId: unkno
   if (actor.role !== 'owner' || actor.status !== 'active') {
     throw new Error(OWNER_ONLY);
   }
-  const ownerSalon = actor.salonId || DEFAULT_SALON_ID;
-  const itemSalon = typeof itemSalonId === 'string' && itemSalonId.trim()
-    ? itemSalonId.trim()
-    : DEFAULT_SALON_ID;
+  const ownerSalon = typeof actor.salonId === 'string' ? actor.salonId.trim() : '';
+  const itemSalon = typeof itemSalonId === 'string' ? itemSalonId.trim() : '';
+  if (!ownerSalon || !itemSalon) throw new Error(MISSING_SALON);
   if (itemSalon !== ownerSalon) throw new Error(OTHER_SALON);
 }
 

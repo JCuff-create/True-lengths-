@@ -13,6 +13,7 @@ export interface UserProfile {
   phone?: string;
   hairType?: string;
   loyaltyPoints?: number;
+  loyaltyLifetimePoints?: number;
   loyaltyTier?: 'Gold' | 'Platinum' | 'Diamond';
   memberSince?: string;
   notes?: string;
@@ -73,7 +74,7 @@ export interface Stylist {
   rating: number;
   totalReviews: number;
   specialties: string[];
-  commissionRate: number; // e.g. 0.50 for 50%
+  commissionRate?: number; // e.g. 0.50 for 50%; omitted from public stylist records
   /** Disabled stylists remain archived but are excluded from booking. */
   active?: boolean;
   /** Weekly hours controlled by the stylist and used by customer booking. */

@@ -1,4 +1,6 @@
 import React, { useState, useMemo, useCallback } from 'react';
+import { doc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { redeemLoyaltyReward, requestAppointmentStatus } from './lib/loyaltyClient';
 import {
   UserRole,
   UserProfile,
@@ -8,7 +10,6 @@ import {
   HairFormula,
   GalleryItem,
   InventoryItem,
-  GiftCard,
   AppNotification,
   LoyaltyReward,
 } from './types';
@@ -55,6 +56,7 @@ import { WelcomeAuthView } from './components/auth/WelcomeAuthView';
 import { RoleLoadingView } from './components/auth/RoleLoadingView';
 import { AccountPendingView } from './components/auth/AccountPendingView';
 import { StaffApprovalManager } from './components/owner/StaffApprovalManager';
+import { GiftCardRedemption } from './components/common/GiftCardRedemption';
 import { useSalonStore } from './hooks/useSalonStore';
 import { db } from './lib/firebase';
 import { isLowStock } from './lib/inventory';
@@ -168,7 +170,7 @@ function SalonAppContent() {
   };
 
   const addNotification = useCallback(
-    async (notif: Omit<AppNotification, 'id' | 'timestamp' | 'read'>) => {
+    async (notif: Omit<AppNotification, 'id' | 'timestamp' | 'read'> & { appointmentId?: string }) => {
       const newNotif: AppNotification = {
         ...notif,
         id: newId('notif'),
@@ -176,14 +178,22 @@ function SalonAppContent() {
         read: false,
       };
       try {
-        await save('notifications', newNotif.id, { ...newNotif });
-        pushToast(newNotif);
+        if (notif.appointmentId) {
+          if (!firebaseUser) throw new Error('Sign in to send appointment notifications.');
+          const response = await fetch('/api/notifications/send', {
+            method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await firebaseUser.getIdToken()}` },
+            body: JSON.stringify({ type: notif.type, appointmentId: notif.appointmentId }), signal: AbortSignal.timeout(20000),
+          });
+          if (!response.ok) throw new Error('Appointment notification delivery was not confirmed.');
+        } else {
+          // Local action feedback is not a staff announcement or shared delivery.
+          pushToast(newNotif);
+        }
       } catch (err: any) {
         console.error('Notification save failed:', err);
-        pushToast(newNotif);
       }
     },
-    [save, newId]
+    [firebaseUser]
   );
 
   const handleDismissToast = (id: string) => {
@@ -275,22 +285,38 @@ function SalonAppContent() {
               customerName: userProfile.name,
             }
           : newApt;
-      await save('appointments', aptToSave.id, { ...aptToSave });
-      if (userProfile?.role === 'customer' && userProfile.uid) {
-        const pts = (userProfile.loyaltyPoints || 0) + Math.round(aptToSave.price || 0);
-        await updateOwnProfile({ loyaltyPoints: pts });
-      }
+      if (!firebaseUser) throw new Error('Sign in to book an appointment.');
+      const response = await fetch('/api/appointments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await firebaseUser.getIdToken()}` },
+        body: JSON.stringify({
+          customerId: aptToSave.customerId,
+          customerName: aptToSave.customerName,
+          customerPhone: aptToSave.customerPhone,
+          serviceId: aptToSave.serviceId,
+          stylistId: aptToSave.stylistId,
+          date: aptToSave.date,
+          time: aptToSave.time,
+          notes: aptToSave.notes || '',
+        }),
+        redirect: 'error',
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || 'Booking could not be saved.');
+      aptToSave.id = payload.appointment?.id || aptToSave.id;
       if (effectiveRole === 'customer') setCurrentView('appointments');
       await addNotification({
         title: 'Appointment Confirmed',
         message: `${aptToSave.serviceName} with ${aptToSave.stylistName} is set for ${aptToSave.date} at ${aptToSave.time}.`,
         type: 'booking_confirmation',
+        appointmentId: aptToSave.id,
         targetRole: 'customer',
       });
       await addNotification({
         title: 'New Booking Assigned',
         message: `${aptToSave.customerName} booked ${aptToSave.serviceName} on ${aptToSave.date} at ${aptToSave.time}.`,
         type: 'new_booking',
+        appointmentId: aptToSave.id,
         targetRole: 'stylist',
       });
       await addNotification({
@@ -309,11 +335,12 @@ function SalonAppContent() {
   const handleSendReminderNotification = useCallback(
     async (apt: Appointment) => {
       try {
-        await save('appointments', apt.id, { ...apt, reminderSent: true });
+        await updateDoc(doc(db, 'appointments', apt.id), { reminderSent: true, updatedAt: serverTimestamp() });
         await addNotification({
           title: 'Appointment Reminder',
           message: `Reminder: ${apt.serviceName} with ${apt.stylistName} on ${apt.date} at ${apt.time}.`,
           type: 'booking_confirmation',
+          appointmentId: apt.id,
           targetRole: 'customer',
         });
       } catch (err: any) {
@@ -327,11 +354,12 @@ function SalonAppContent() {
     const apt = appointments.find((a) => a.id === id);
     if (!apt) return;
     try {
-      await save('appointments', id, { ...apt, status: 'canceled' });
+      await updateDoc(doc(db, 'appointments', id), { status: 'canceled', updatedAt: serverTimestamp() });
       await addNotification({
         title: 'Appointment Canceled',
         message: `${apt.serviceName} on ${apt.date} has been canceled.`,
         type: 'status_update',
+        appointmentId: apt.id,
         targetRole: 'customer',
       });
     } catch (err: any) {
@@ -343,7 +371,8 @@ function SalonAppContent() {
     const apt = appointments.find((a) => a.id === id);
     if (!apt) return;
     try {
-      await save('appointments', id, { ...apt, status });
+      if (!firebaseUser) throw new Error('Sign in to update service status.');
+      await requestAppointmentStatus(id, status, await firebaseUser.getIdToken());
       const statusLabel =
         status === 'in_progress'
           ? 'is now in progress'
@@ -354,10 +383,11 @@ function SalonAppContent() {
         title: 'Service Status Updated',
         message: `Your ${apt.serviceName} with ${apt.stylistName} ${statusLabel}.`,
         type: 'status_update',
+        appointmentId: apt.id,
         targetRole: 'customer',
       });
     } catch (err: any) {
-      alert(err.message || 'Failed to update appointment status.');
+      throw new Error(err.message || 'Failed to update appointment status.');
     }
   };
 
@@ -396,7 +426,8 @@ function SalonAppContent() {
     if (!firebaseUser || userProfile?.role !== 'owner' || userProfile.status !== 'active') {
       throw new Error('Only an active owner can manage inventory.');
     }
-    return { uid: firebaseUser.uid, salonId: userProfile.salonId ?? 'truelengths-main' };
+    if (!userProfile.salonId) throw new Error('Salon membership is required.');
+    return { uid: firebaseUser.uid, salonId: userProfile.salonId };
   };
 
   const handleRestockItem = async (id: string, amount: number) => {
@@ -500,38 +531,41 @@ function SalonAppContent() {
   };
 
   const handleBuyGiftCard = async (amount: number, recipient: string) => {
-    const uid = currentUserProfile.uid || currentUserProfile.id;
-    const newGc: GiftCard = {
-      id: newId('gc'),
-      code: `TL-${Math.floor(1000 + Math.random() * 9000)}`,
-      initialBalance: amount,
-      currentBalance: amount,
-      recipientName: recipient,
-      recipientEmail: '',
-      senderName: currentUserProfile.name,
-      purchaseDate: new Date().toISOString().split('T')[0],
-      createdByUid: uid,
-    };
+    if (!firebaseUser) {
+      alert('Sign in to purchase a gift card.');
+      return;
+    }
     try {
-      await save('giftCards', newGc.id, { ...newGc });
+      const availability = await fetch('/api/gift-cards/availability').then((response) => response.json()).catch(() => ({}));
+      if (!availability.purchaseEnabled) {
+        throw new Error(availability.reason || 'Gift card purchasing is disabled until a payment processor is integrated.');
+      }
+      const token = await firebaseUser.getIdToken();
+      const checkoutResponse = await fetch('/api/gift-cards/checkout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount, recipientName: recipient, currency: 'USD' }),
+      });
+      const checkout = await checkoutResponse.json().catch(() => ({}));
+      if (!checkoutResponse.ok) throw new Error(checkout.error || 'Gift card checkout failed.');
+      if (!checkout.emulatorPayAvailable) {
+        throw new Error('Gift cards are issued only after verified payment. A payment processor is not configured.');
+      }
+      const payResponse = await fetch('/api/gift-cards/emulator-pay', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ checkoutId: checkout.checkoutId }),
+      });
+      const paid = await payResponse.json().catch(() => ({}));
+      if (!payResponse.ok) throw new Error(paid.error || 'Gift card payment was not confirmed.');
     } catch (err: any) {
-      alert(err.message || 'Failed to save gift card.');
+      alert(err.message || 'Failed to purchase gift card.');
+      throw err;
     }
   };
 
   const handleRedeemReward = async (reward: LoyaltyReward) => {
-    if (!userProfile) return;
-    const pts = (userProfile.loyaltyPoints || 0) - reward.pointsRequired;
-    if (pts < 0) {
-      alert('Not enough loyalty points.');
-      return;
-    }
-    try {
-      await updateOwnProfile({ loyaltyPoints: pts });
-      alert(`Redeemed ${reward.title}!`);
-    } catch (err: any) {
-      alert(err.message || 'Failed to redeem reward.');
-    }
+    return redeemLoyaltyReward(reward.id);
   };
 
   const unreadCount = notifications.filter(
@@ -702,6 +736,8 @@ function SalonAppContent() {
             {currentView === 'loyalty' && (
               <LoyaltyGiftCards
                 loyaltyPoints={currentUserProfile.loyaltyPoints || 0}
+                loyaltyTier={currentUserProfile.loyaltyTier || 'Gold'}
+                lifetimePoints={currentUserProfile.loyaltyLifetimePoints ?? currentUserProfile.loyaltyPoints ?? 0}
                 rewards={loyaltyRewards}
                 giftCards={giftCards}
                 onRedeemReward={handleRedeemReward}
@@ -727,6 +763,8 @@ function SalonAppContent() {
             {currentView === 'formulas' && (
               <HairFormulaManager formulas={formulas} onSaveFormula={handleSaveFormula} />
             )}
+
+            {currentView === 'gift_cards' && <GiftCardRedemption />}
           </>
         )}
 
@@ -780,12 +818,14 @@ function SalonAppContent() {
             {currentView === 'marketing' && <MarketingAI key={firebaseUser.uid} />}
 
             {currentView === 'owner_ai' && <OwnerAIAssistant metrics={metrics} />}
+
+            {currentView === 'gift_cards' && <GiftCardRedemption />}
           </>
         )}
       </main>
 
       <nav className="fixed bottom-0 left-0 right-0 z-40 bg-[#FAF8F5]/95 backdrop-blur-md border-t border-[#B68A4C]/20 py-2 px-4">
-        <div className="max-w-md mx-auto flex items-center justify-around">
+        <div className="max-w-md mx-auto flex items-center justify-around overflow-x-auto gap-2">
           {effectiveRole === 'customer' && (
             <>
               <button onClick={() => setCurrentView('home')} className={`flex flex-col items-center gap-1 text-[10px] font-semibold transition-all ${currentView === 'home' ? 'text-[#8B5E34]' : 'text-[#2D2D2D]/60 hover:text-[#2D2D2D]'}`}>
@@ -815,6 +855,9 @@ function SalonAppContent() {
               <button onClick={() => setCurrentView('formulas')} className={`flex flex-col items-center gap-1 text-[10px] font-semibold transition-all ${currentView === 'formulas' ? 'text-[#8B5E34]' : 'text-[#2D2D2D]/60'}`}>
                 <FileText className="w-5 h-5" /><span>Formulas</span>
               </button>
+              <button onClick={() => setCurrentView('gift_cards')} className={`flex flex-col items-center gap-1 text-[10px] font-semibold transition-all ${currentView === 'gift_cards' ? 'text-[#8B5E34]' : 'text-[#2D2D2D]/60'}`}>
+                <Gift className="w-5 h-5" /><span>Gift Cards</span>
+              </button>
             </>
           )}
 
@@ -837,6 +880,9 @@ function SalonAppContent() {
               </button>
               <button onClick={() => setCurrentView('owner_ai')} className={`flex flex-col items-center gap-1 text-[10px] font-semibold transition-all ${currentView === 'owner_ai' ? 'text-[#8B5E34]' : 'text-[#2D2D2D]/60'}`}>
                 <Crown className="w-5 h-5" /><span>AI Advisor</span>
+              </button>
+              <button onClick={() => setCurrentView('gift_cards')} className={`flex flex-col items-center gap-1 text-[10px] font-semibold transition-all ${currentView === 'gift_cards' ? 'text-[#8B5E34]' : 'text-[#2D2D2D]/60'}`}>
+                <Gift className="w-5 h-5" /><span>Gift Cards</span>
               </button>
             </>
           )}

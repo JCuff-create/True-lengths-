@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { UserProfile } from '../../types';
 import { X, User, Check, Camera, Sparkles, Mail, Award, LoaderCircle } from 'lucide-react';
 import { isValidAvatarUrl, uploadAvatar, validateAvatarFile } from '../../lib/avatarUpload';
+import { AvatarImage } from './AvatarImage';
 
 interface UserProfileModalProps {
   isOpen: boolean;
@@ -96,7 +97,6 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
       const updated: UserProfile = {
         ...currentUser,
         name: editName.trim(),
-        email: editEmail.trim(),
         phone: editPhone.trim(),
         avatar,
         hairType: editHairType,
@@ -172,8 +172,10 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
               <div className="bg-[#F4F1EC] p-4 rounded-2xl border border-[#B68A4C]/20 flex flex-col sm:flex-row items-center gap-4">
                 <div className="relative group">
                   <div className="w-20 h-20 rounded-full border-2 border-[#B68A4C] overflow-hidden bg-[#2D2D2D] shadow-md flex items-center justify-center text-white font-bold text-2xl">
-                    {avatarPreview || editAvatar ? (
-                      <img src={avatarPreview || editAvatar} alt={editName} className="w-full h-full object-cover" />
+                    {avatarPreview ? (
+                      <img src={avatarPreview} alt={editName} className="w-full h-full object-cover" />
+                    ) : editAvatar ? (
+                      <AvatarImage src={editAvatar} alt={editName} className="w-full h-full object-cover" />
                     ) : (
                       editName.charAt(0) || 'C'
                     )}
@@ -243,7 +245,8 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                   <input
                     type="email"
                     value={editEmail}
-                    onChange={(e) => setEditEmail(e.target.value)}
+                    readOnly
+                    aria-label="Sign-in email (read only)"
                     required
                     className="w-full px-3 py-2 bg-white border border-[#B68A4C]/30 rounded-xl text-xs text-[#2D2D2D] focus:outline-none focus:ring-2 focus:ring-[#8B5E34]"
                   />

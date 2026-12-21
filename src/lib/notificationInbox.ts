@@ -1,13 +1,12 @@
 import { deleteDoc, doc, updateDoc, type Firestore } from 'firebase/firestore';
 import { db } from './firebase';
 import type { AppNotification } from '../types';
-import { deleteSalonDoc, upsertSalonDoc } from './salonStore';
 
 export async function markNotification(notification: AppNotification, read: boolean, store: Firestore = db) {
   if (notification.recipientUid) {
     await updateDoc(doc(store, 'users', notification.recipientUid, 'notifications', notification.id), { read });
   } else {
-    await upsertSalonDoc('notifications', notification.id, { ...notification, read });
+    throw new Error('Shared messages cannot be changed. Refresh your private inbox.');
   }
 }
 
@@ -15,6 +14,6 @@ export async function clearNotification(notification: AppNotification, store: Fi
   if (notification.recipientUid) {
     await deleteDoc(doc(store, 'users', notification.recipientUid, 'notifications', notification.id));
   } else {
-    await deleteSalonDoc('notifications', notification.id);
+    throw new Error('Shared messages cannot be dismissed for other recipients.');
   }
 }

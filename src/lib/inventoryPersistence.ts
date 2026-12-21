@@ -2,18 +2,21 @@ import { doc, runTransaction, serverTimestamp, type Firestore, type Transaction 
 import type { InventoryItem } from '../types';
 import { inventoryStatus, validateInventoryDetails, validateReceivedQuantity, validPurchaseUrl } from './inventory';
 
-const LEGACY_SALON_ID = 'truelengths-main';
+function explicitSalonId(value: unknown): string | null {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value.trim()) ? value.trim() : null;
+}
 
 async function requireOwner(transaction: Transaction, db: Firestore, uid: string, salonId: string) {
   const profile = await transaction.get(doc(db, 'users', uid));
   const user = profile.data();
-  if (!user || user.role !== 'owner' || user.status !== 'active' || (user.salonId ?? LEGACY_SALON_ID) !== salonId) {
+  const membership = explicitSalonId(user?.salonId);
+  if (!user || user.role !== 'owner' || user.status !== 'active' || !membership || membership !== salonId) {
     throw new Error('Only an active owner of this salon can manage inventory.');
   }
 }
 
 function requireSameSalon(data: { salonId?: unknown }, salonId: string) {
-  if ((data.salonId ?? LEGACY_SALON_ID) !== salonId) throw new Error('Inventory belongs to another salon.');
+  if (explicitSalonId(data.salonId) !== salonId) throw new Error('Inventory belongs to another salon.');
 }
 
 /** Read the latest count inside a retryable transaction; never use a cached UI count. */

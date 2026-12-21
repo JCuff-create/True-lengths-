@@ -18,6 +18,8 @@ export const WelcomeAuthView: React.FC = () => {
     signIn,
     signUpCustomer,
     signUpStaff,
+    completeVerifiedSignup,
+    awaitingEmailVerification,
     requestPasswordReset,
     authError,
     clearError,
@@ -34,6 +36,9 @@ export const WelcomeAuthView: React.FC = () => {
   const [phone, setPhone] = useState('');
   const [hairType, setHairType] = useState('4C - High Density Coily');
   const [inviteCode, setInviteCode] = useState('');
+  const [enrollmentCode, setEnrollmentCode] = useState('');
+  const [publicSalonId, setPublicSalonId] = useState('');
+  const [enrollmentSalon, setEnrollmentSalon] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
@@ -41,11 +46,42 @@ export const WelcomeAuthView: React.FC = () => {
   const showForgotPassword = mode === 'signin' || (mode === 'staff_login' && staffAction === 'login');
 
   useEffect(() => {
-    const code = new URLSearchParams(window.location.search).get('staffInvite');
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('staffInvite');
     if (code) {
       setInviteCode(code.trim().toUpperCase());
       setMode('staff_login');
       setStaffAction('register');
+    }
+    const salonLink = params.get('salonLink');
+    if (salonLink) {
+      const normalized = salonLink.trim().toUpperCase();
+      setEnrollmentCode(normalized);
+      setMode('register_customer');
+      fetch(`/api/enrollment/links/${encodeURIComponent(normalized)}`)
+        .then((response) => response.ok ? response.json() : null)
+        .then((payload) => setEnrollmentSalon(payload?.salonName || null))
+        .catch(() => setEnrollmentSalon(null));
+    }
+    const publicSalon = params.get('salon');
+    if (publicSalon && !salonLink) {
+      const normalized = publicSalon.trim();
+      setPublicSalonId(normalized);
+      setMode('register_customer');
+      fetch(`/api/public/salons/${encodeURIComponent(normalized)}`)
+        .then((response) => response.ok ? response.json() : null)
+        .then((payload) => {
+          if (!payload?.salonId) {
+            setPublicSalonId('');
+            setEnrollmentSalon(null);
+            return;
+          }
+          setEnrollmentSalon(payload.salonName || null);
+        })
+        .catch(() => {
+          setPublicSalonId('');
+          setEnrollmentSalon(null);
+        });
     }
   }, []);
 
@@ -75,7 +111,9 @@ export const WelcomeAuthView: React.FC = () => {
           pass: password,
           name: fullName,
           phone,
-          hairType
+          hairType,
+          enrollmentCode: publicSalonId ? undefined : enrollmentCode,
+          publicSalonId: publicSalonId || undefined,
         });
       } else if (mode === 'staff_login') {
         if (staffAction === 'login') {
@@ -183,7 +221,13 @@ export const WelcomeAuthView: React.FC = () => {
               <span>Sign in with your email and password to access your appointments & rewards.</span>
             )}
             {mode === 'register_customer' && (
-              <span>Create your customer account. (Receives 100 bonus loyalty points!)</span>
+              <span>
+                {enrollmentSalon
+                  ? `Create your customer account for ${enrollmentSalon}.`
+                  : publicSalonId
+                    ? 'Create your customer account from this salon’s public booking URL.'
+                    : 'Create your customer account with the salon booking link or invitation from that salon.'}
+              </span>
             )}
             {mode === 'staff_login' && (
               <span>
@@ -193,6 +237,29 @@ export const WelcomeAuthView: React.FC = () => {
               </span>
             )}
           </div>
+
+          {awaitingEmailVerification && (
+            <div className="bg-[#FAF8F5] border border-[#B68A4C]/30 text-[#2D2D2D] text-xs p-3 rounded-2xl space-y-2">
+              <p>Verify this email address, then finish creating the salon profile. Unverified accounts cannot join a salon or consume a staff invitation.</p>
+              <button
+                type="button"
+                onClick={async () => {
+                  setIsSubmitting(true);
+                  clearError();
+                  try {
+                    await completeVerifiedSignup();
+                  } catch (err) {
+                    console.error('Verified signup completion error:', err);
+                  } finally {
+                    setIsSubmitting(false);
+                  }
+                }}
+                className="w-full py-2 rounded-xl bg-[#2D2D2D] text-[#B68A4C] text-xs font-bold"
+              >
+                I verified my email
+              </button>
+            </div>
+          )}
 
           {/* Error Banner */}
           {authError && (
@@ -342,6 +409,37 @@ export const WelcomeAuthView: React.FC = () => {
                     />
                   </div>
                 </div>
+
+                {mode === 'register_customer' && publicSalonId && <div>
+                  <label className="block text-xs font-semibold text-[#2D2D2D] mb-1">Public salon</label>
+                  <input
+                    type="text"
+                    value={publicSalonId}
+                    readOnly
+                    className="w-full px-3 py-2 bg-[#F4F1EC] border border-[#B68A4C]/30 rounded-xl text-xs text-[#2D2D2D]"
+                  />
+                  <p className="text-[10px] text-gray-500 mt-1">
+                    This public salon URL creates a customer account only. Existing accounts keep their current salon.
+                  </p>
+                </div>}
+
+                {mode === 'register_customer' && !publicSalonId && <div>
+                  <label className="block text-xs font-semibold text-[#2D2D2D] mb-1">Salon booking link or invitation</label>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-[#B68A4C] absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      value={enrollmentCode}
+                      onChange={(e) => setEnrollmentCode(e.target.value.toUpperCase())}
+                      placeholder="BK-XXXXXXXX"
+                      required
+                      className="w-full pl-9 pr-3 py-2 bg-white border border-[#B68A4C]/30 rounded-xl text-xs text-[#2D2D2D] focus:outline-none focus:ring-2 focus:ring-[#8B5E34]"
+                    />
+                  </div>
+                  <p className="text-[10px] text-gray-500 mt-1">
+                    Membership is assigned by the salon that issued this link. Existing accounts keep their current salon.
+                  </p>
+                </div>}
 
                 {mode === 'register_customer' && <div>
                   <label className="block text-xs font-semibold text-[#2D2D2D] mb-1">Hair Type / Texture</label>

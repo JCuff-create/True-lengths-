@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { AvatarImage } from '../common/AvatarImage';
 import {
   ShieldCheck,
   UserCheck,
@@ -36,7 +37,12 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
     reactivateStylistAccount,
     permanentlyRemoveStylist,
     createStaffInvite,
-    revokeStaffInvite
+    userProfile,
+    createSalonBookingLink,
+    createCustomerInvite,
+    revokeEnrollmentLink,
+    revokeStaffInvite,
+    reissueStaffInvite
   } = useAuth();
 
   const [actionMsg, setActionMsg] = useState<string | null>(null);
@@ -47,6 +53,10 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
   const [createdInviteCode, setCreatedInviteCode] = useState<string | null>(null);
   const [isCreatingInvite, setIsCreatingInvite] = useState(false);
   const [staffActionUid, setStaffActionUid] = useState<string | null>(null);
+  const [bookingLink, setBookingLink] = useState<string | null>(null);
+  const [bookingLinkId, setBookingLinkId] = useState<string | null>(null);
+  const [customerInviteEmail, setCustomerInviteEmail] = useState('');
+  const [customerInviteLink, setCustomerInviteLink] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
@@ -173,6 +183,17 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
     }
   };
 
+  const handleReissueInvite = async (inviteId: string) => {
+    if (!confirm('Reissue this stylist invitation? The current code will stop working.')) return;
+    try {
+      const next = await reissueStaffInvite(inviteId);
+      setCreatedInviteCode(next.inviteId);
+      showToast('Stylist invitation reissued.');
+    } catch (err: any) {
+      alert(err.message);
+    }
+  };
+
   const activeStaff = allProfiles.filter((p) => p.role === 'stylist' && p.status === 'active');
   const disabledStaff = allProfiles.filter((p) => p.role === 'stylist' && p.status === 'disabled');
   const activeCustomers = allProfiles.filter((p) => p.role === 'customer');
@@ -232,6 +253,96 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
                 <UserPlus className="w-4 h-4" /> Add Stylist
               </button>
             </div>
+          </div>
+
+          <div className="bg-white border border-[#B68A4C]/30 rounded-2xl p-4 space-y-3 shadow-xs">
+            <h3 className="font-serif font-bold text-[#2D2D2D]">Customer enrollment</h3>
+            <p className="text-[11px] text-gray-500">
+              Share the permanent public salon URL from the marketing website. Privileged booking links and invitations remain separate, expiring credentials. Existing accounts keep their current membership.
+            </p>
+            {userProfile?.salonId && (
+              <p className="text-[11px] break-all text-[#2D2D2D]">
+                {`${window.location.origin}/?salon=${userProfile.salonId}`}
+              </p>
+            )}
+            <div className="flex flex-col sm:flex-row gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const created = await createSalonBookingLink();
+                    const url = new URL(window.location.href);
+                    url.search = '';
+                    url.hash = '';
+                    url.searchParams.set('salonLink', created.linkId);
+                    setBookingLink(url.toString());
+                    setBookingLinkId(created.linkId);
+                    showToast('Salon booking link created. It expires in 7 days and can be used once.');
+                  } catch (err: any) {
+                    alert(err.message);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-[#8B5E34] text-white text-xs font-bold"
+              >
+                Create booking link
+              </button>
+            </div>
+            {bookingLink && (
+              <div className="space-y-2">
+                <p className="text-[11px] break-all text-[#2D2D2D]">{bookingLink}</p>
+                {bookingLinkId && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await revokeEnrollmentLink(bookingLinkId);
+                        setBookingLink(null);
+                        setBookingLinkId(null);
+                        showToast('Salon booking link revoked.');
+                      } catch (err: any) {
+                        alert(err.message);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-xl border border-[#B68A4C]/40 text-[11px] font-bold text-[#8B5E34]"
+                  >
+                    Revoke booking link
+                  </button>
+                )}
+              </div>
+            )}
+            <form
+              className="flex flex-col sm:flex-row gap-2"
+              onSubmit={async (event) => {
+                event.preventDefault();
+                try {
+                  const created = await createCustomerInvite(customerInviteEmail);
+                  const url = new URL(window.location.href);
+                  url.search = '';
+                  url.hash = '';
+                  url.searchParams.set('salonLink', created.linkId);
+                  setCustomerInviteLink(url.toString());
+                  setCustomerInviteEmail('');
+                  showToast('Customer invitation created.');
+                } catch (err: any) {
+                  alert(err.message);
+                }
+              }}
+            >
+              <input
+                type="email"
+                required
+                value={customerInviteEmail}
+                onChange={(event) => setCustomerInviteEmail(event.target.value)}
+                placeholder="customer@example.com"
+                className="flex-1 px-3 py-2 bg-white border border-[#B68A4C]/30 rounded-xl text-xs"
+              />
+              <button type="submit" className="px-4 py-2 rounded-xl bg-[#2D2D2D] text-[#B68A4C] text-xs font-bold">
+                Invite customer
+              </button>
+            </form>
+            {customerInviteLink && (
+              <p className="text-[11px] break-all text-[#2D2D2D]">{customerInviteLink}</p>
+            )}
           </div>
 
           {showInviteForm && (
@@ -322,6 +433,9 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
                       <button type="button" onClick={() => copyInvitation(invite.inviteId)} className="px-2.5 py-1.5 rounded-lg bg-[#F4F1EC] text-[#8B5E34] text-[10px] font-bold flex items-center gap-1">
                         <Copy className="w-3 h-3" /> Copy
                       </button>
+                      <button type="button" onClick={() => handleReissueInvite(invite.id)} className="px-2.5 py-1.5 rounded-lg bg-[#F4F1EC] text-[#8B5E34] text-[10px] font-bold flex items-center gap-1">
+                        Reissue
+                      </button>
                       <button type="button" onClick={() => handleRevokeInvite(invite.id)} className="px-2.5 py-1.5 rounded-lg bg-red-50 text-red-700 text-[10px] font-bold flex items-center gap-1">
                         <Ban className="w-3 h-3" /> Revoke
                       </button>
@@ -360,7 +474,7 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
                     <div className="flex items-center space-x-3 w-full sm:w-auto">
                       <div className="w-10 h-10 rounded-full overflow-hidden border border-[#B68A4C] bg-[#2D2D2D] text-white flex items-center justify-center font-bold text-sm shrink-0">
                         {staff.avatar ? (
-                          <img src={staff.avatar} alt={staff.name} className="w-full h-full object-cover" />
+                          <AvatarImage src={staff.avatar} alt={staff.name} className="w-full h-full object-cover" />
                         ) : (
                           staff.name.charAt(0)
                         )}
@@ -369,7 +483,7 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
                         <h4 className="font-serif font-bold text-[#2D2D2D] text-sm">{staff.name}</h4>
                         <p className="text-xs text-gray-500">{staff.email} • {staff.phone || 'No phone'}</p>
                         <p className="text-[10px] text-amber-700 font-semibold mt-0.5">
-                          Status: Pending Approval • Salon: {staff.salonId || 'truelengths-main'}
+                          Status: Pending Approval • Salon: {staff.salonId || 'unassigned'}
                         </p>
                       </div>
                     </div>
@@ -411,7 +525,7 @@ export const StaffApprovalManager: React.FC<StaffApprovalManagerProps> = ({ isOp
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center space-x-2.5 min-w-0">
                       <div className="w-9 h-9 rounded-full overflow-hidden border border-[#B68A4C] bg-[#2D2D2D] text-white flex items-center justify-center font-bold text-xs shrink-0">
-                        {st.avatar ? <img src={st.avatar} alt={st.name} className="w-full h-full object-cover" /> : st.name.charAt(0)}
+                        {st.avatar ? <AvatarImage src={st.avatar} alt={st.name} className="w-full h-full object-cover" /> : st.name.charAt(0)}
                       </div>
                       <div className="min-w-0">
                         <h5 className="font-serif font-bold text-xs text-[#2D2D2D]">{st.name}</h5>

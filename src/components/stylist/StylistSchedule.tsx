@@ -7,13 +7,15 @@ import {
   WEEKDAYS,
 } from '../../lib/stylistAvailability';
 import { isValidAvatarUrl, uploadAvatar, validateAvatarFile } from '../../lib/avatarUpload';
+import { AvatarImage } from '../common/AvatarImage';
+import { formatDateOnlyParts, localTodayDateOnly } from '../../lib/calendarDate';
 
 interface StylistScheduleProps {
   stylist: Stylist;
   appointments: Appointment[];
   formulas: HairFormula[];
   onOpenFormula: (clientId: string, clientName: string) => void;
-  onUpdateStatus: (appointmentId: string, status: 'upcoming' | 'in_progress' | 'completed') => void;
+  onUpdateStatus: (appointmentId: string, status: 'upcoming' | 'in_progress' | 'completed') => Promise<void>;
   onUpdateStylist?: (updatedStylist: Stylist) => void | Promise<void>;
 }
 
@@ -33,6 +35,15 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
   onUpdateStylist,
 }) => {
   const [currentStylist, setCurrentStylist] = useState<Stylist>(stylist);
+  const [statusPending, setStatusPending] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const updateServiceStatus = async (appointment: Appointment) => {
+    if (statusPending) return;
+    setStatusPending(appointment.id); setStatusError(null);
+    try { await onUpdateStatus(appointment.id, appointment.status === 'upcoming' ? 'in_progress' : 'completed'); }
+    catch (error) { setStatusError(error instanceof Error ? error.message : 'Service update was not confirmed. Please retry.'); }
+    finally { setStatusPending(null); }
+  };
   const [isEditingProfile, setIsEditingProfile] = useState<boolean>(false);
   const [isEditingHours, setIsEditingHours] = useState<boolean>(false);
   const [editAvailability, setEditAvailability] = useState<WeeklyAvailability>(
@@ -44,7 +55,7 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
   // Edit Form Fields
   const [editName, setEditName] = useState<string>(stylist.name);
   const [editTitle, setEditTitle] = useState<string>(stylist.roleTitle);
-  const [editCommission, setEditCommission] = useState<number>(Math.round(stylist.commissionRate * 100));
+  const [editCommission, setEditCommission] = useState<number>(Math.round((stylist.commissionRate ?? 0) * 100));
   const [editAvatar, setEditAvatar] = useState<string>(stylist.avatar);
   const [editBio, setEditBio] = useState<string>(stylist.bio || '');
   const [editSpecialties, setEditSpecialties] = useState<string>(stylist.specialties ? stylist.specialties.join(', ') : '');
@@ -86,7 +97,7 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
   const handleOpenEdit = () => {
     setEditName(currentStylist.name);
     setEditTitle(currentStylist.roleTitle);
-    setEditCommission(Math.round(currentStylist.commissionRate * 100));
+    setEditCommission(Math.round((currentStylist.commissionRate ?? 0) * 100));
     setEditAvatar(currentStylist.avatar);
     setEditBio(currentStylist.bio || '');
     setEditSpecialties(currentStylist.specialties ? currentStylist.specialties.join(', ') : '');
@@ -151,7 +162,7 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
         ...currentStylist,
         name: editName.trim() || currentStylist.name,
         roleTitle: editTitle.trim() || currentStylist.roleTitle,
-        commissionRate: Math.min(Math.max(editCommission, 0), 100) / 100,
+        commissionRate: currentStylist.commissionRate ?? 0,
         avatar,
         bio: editBio.trim(),
         specialties: editSpecialties
@@ -197,7 +208,8 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
-  const myAppointments = appointments.filter((a) => a.stylistId === currentStylist.id);
+  const today = localTodayDateOnly();
+  const myAppointments = appointments.filter((a) => a.stylistId === currentStylist.id && (a.date === today || a.status === 'in_progress'));
   const weeklyAvailability = normalizeWeeklyAvailability(currentStylist.weeklyAvailability);
 
   return (
@@ -222,7 +234,7 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
           
           <div className="flex items-center space-x-3 sm:space-x-4">
             <div className="relative group cursor-pointer" onClick={handleOpenEdit} title="Click to edit profile photo">
-              <img
+              <AvatarImage
                 src={currentStylist.avatar}
                 alt={currentStylist.name}
                 className="w-14 h-14 sm:w-16 sm:h-16 rounded-full object-cover border-2 border-[#B68A4C] shadow-sm group-hover:opacity-85 transition-opacity"
@@ -253,7 +265,7 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
             <div className="bg-[#F4F1EC] border border-[#B68A4C]/20 px-3.5 sm:px-4 py-2 rounded-xl text-right">
               <p className="text-[10px] text-[#2D2D2D]/60 uppercase font-bold">Commission Split</p>
               <p className="font-serif font-bold text-base sm:text-lg text-[#8B5E34]">
-                {Math.round(currentStylist.commissionRate * 100)}%
+                {Math.round((currentStylist.commissionRate ?? 0) * 100)}%
               </p>
             </div>
 
@@ -487,14 +499,22 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
                       className="relative group cursor-pointer"
                       title="Click to select image file"
                     >
+                      {avatarPreview ? (
                       <img
-                        src={avatarPreview || editAvatar}
+                        src={avatarPreview}
                         alt="Preview"
                         className="w-14 h-14 rounded-full object-cover border-2 border-[#B68A4C] shrink-0 shadow-xs"
                         onError={(e) => {
                           (e.target as HTMLElement).setAttribute('src', 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&q=80&w=250');
                         }}
                       />
+                      ) : (
+                      <AvatarImage
+                        src={editAvatar}
+                        alt="Preview"
+                        className="w-14 h-14 rounded-full object-cover border-2 border-[#B68A4C] shrink-0 shadow-xs"
+                      />
+                      )}
                       <div className="absolute inset-0 bg-black/50 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
                         <Camera className="w-4 h-4 text-white" />
                       </div>
@@ -586,35 +606,11 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
                 </div>
               </div>
 
-              {/* Commission Split Slider & Input */}
-              <div className="bg-[#F4F1EC] p-3.5 rounded-xl border border-[#B68A4C]/25 space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold uppercase tracking-wider text-[#8B5E34]">
-                    Commission Split %
-                  </label>
-                  <span className="font-serif font-bold text-sm text-[#8B5E34] bg-[#FAF8F5] px-2.5 py-0.5 rounded-md border border-[#B68A4C]/20">
-                    {editCommission}%
-                  </span>
-                </div>
-                <div className="flex items-center gap-3">
-                  <input
-                    type="range"
-                    min="10"
-                    max="90"
-                    step="5"
-                    value={editCommission}
-                    onChange={(e) => setEditCommission(parseInt(e.target.value, 10))}
-                    className="flex-1 accent-[#8B5E34] cursor-pointer"
-                  />
-                  <input
-                    type="number"
-                    min="0"
-                    max="100"
-                    value={editCommission}
-                    onChange={(e) => setEditCommission(parseInt(e.target.value, 10) || 0)}
-                    className="w-16 bg-[#FAF8F5] border border-[#B68A4C]/30 rounded-lg px-2 py-1 text-xs font-bold text-center text-[#2D2D2D]"
-                  />
-                </div>
+              <div className="bg-[#F4F1EC] p-3.5 rounded-xl border border-[#B68A4C]/25">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#8B5E34]">Commission Split</p>
+                <p className="text-xs text-[#2D2D2D]/70 mt-1">
+                  {Math.round((currentStylist.commissionRate ?? 0) * 100)}% is set by the salon owner.
+                </p>
               </div>
 
               {/* Bio Textarea */}
@@ -714,12 +710,18 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
       <div className="space-y-4">
         <div className="flex items-center justify-between">
           <h3 className="font-serif font-bold text-xl text-[#2D2D2D]">Today's Client Schedule</h3>
+          <p className="text-xs text-[#2D2D2D]/60">{formatDateOnlyParts(today)?.weekday} {formatDateOnlyParts(today)?.month} {formatDateOnlyParts(today)?.dayNum}</p>
           <span className="text-xs font-semibold text-[#8B5E34] bg-[#F4F1EC] px-3 py-1 rounded-full border border-[#B68A4C]/20">
             {myAppointments.length} Appointments
           </span>
         </div>
 
         <div className="space-y-3">
+          {myAppointments.length === 0 && (
+            <div className="bg-[#FAF8F5] border border-[#B68A4C]/20 rounded-2xl p-8 text-center text-xs text-[#2D2D2D]/60">
+              No appointments are scheduled for today.
+            </div>
+          )}
           {myAppointments.map((apt) => (
             <div
               key={apt.id}
@@ -771,14 +773,11 @@ export const StylistSchedule: React.FC<StylistScheduleProps> = ({
                     <span>Hair Formula</span>
                   </button>
 
-                  {apt.status !== 'completed' && (
+                  {statusError && <p role="alert" className="text-xs text-red-700">{statusError}</p>}
+                  {['upcoming', 'in_progress'].includes(apt.status) && (
                     <button
-                      onClick={() =>
-                        onUpdateStatus(
-                          apt.id,
-                          apt.status === 'upcoming' ? 'in_progress' : 'completed'
-                        )
-                      }
+                      disabled={statusPending !== null}
+                      onClick={() => void updateServiceStatus(apt)}
                       className="flex-1 sm:flex-none text-xs font-bold text-[#FAF8F5] bg-[#8B5E34] hover:bg-[#7A5A3A] px-4 py-2 rounded-xl transition-all flex items-center justify-center gap-1 shadow-xs cursor-pointer"
                     >
                       {apt.status === 'upcoming' ? (

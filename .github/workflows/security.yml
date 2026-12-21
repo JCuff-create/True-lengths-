@@ -1,0 +1,70 @@
+name: Security
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - 'cursor/**'
+      - 'security/**'
+
+permissions:
+  contents: read
+
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Secret scan
+        run: npm run test:secrets
+
+      - name: Production dependency audit
+        run: npm run audit:prod
+
+      - name: Security unit tests
+        run: npm run test:security
+
+      - name: Independent audit remediation tests
+        run: node --import tsx --test tests/independentRemediation.test.ts tests/secondIndependentAudit.unit.test.ts tests/pilotSecurityRemediation.test.ts tests/thirdAuditRemediation.unit.test.ts tests/fourthAuditRemediation.unit.test.ts tests/fifthAuditRemediation.unit.test.ts
+
+      - name: Typecheck
+        run: npm run lint
+
+      - name: Firestore security rules tests
+        run: npm run test:rules
+
+      - name: Storage security rules tests
+        run: npm run test:storage
+
+      - name: Auth disable and session tests
+        run: npm run test:auth
+
+      - name: Independent Auth emulator API tests
+        run: npm run test:pilot-api
+
+      - name: Third-audit Auth emulator API tests
+        run: npm run test:third-audit-api
+
+      - name: Fourth-audit Auth emulator API tests
+        run: npm run test:fourth-audit-api
+
+      - name: Fifth-audit Auth emulator API tests
+        run: npm run test:fifth-audit-api
