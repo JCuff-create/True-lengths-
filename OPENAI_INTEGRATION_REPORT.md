@@ -11,9 +11,8 @@
 | Baseline parent | `b490ffd13f354b60c93ba834a646312c7ce1a834` |
 | Current `origin/main` at start | `beeba99ab976b6b67905286d20894726385992db` |
 | Implementation commit SHA | `902b97a684f6fd01dcdc3e862555a30c704272a8` |
-| Documentation commit SHA | `bc0c02f5dc5ced933dbd6fcc60b53c04c64b2fe6` |
-| SHA note commit | `e0e32d8850bc3a5da97461e1973ce05dcb87b5f2` |
-| Development commit SHA | `e0e32d8850bc3a5da97461e1973ce05dcb87b5f2` until this SHA field is updated; the review HEAD is the latest commit on `feature/openai-chatbot` |
+| Reliability commit SHA | `2259bddeaa17a310c30a72c8a085c95f97ed8110` |
+| Development commit SHA | Recorded in the final report commit on `feature/openai-chatbot`; confirm with `git rev-parse HEAD` |
 
 The current checkout at `/Users/javencuff/Developer/True-lengths-` remained on `chore/overnight-hardening-20261215` with its uncommitted work untouched. The pending production-remediation worktree on `security/public-directory-avatar` was not modified. This branch starts from the latest hosted-verified application commit `6489724`, which already contains the fifth-audit remediations plus the public-directory avatar fix. Uncommitted local remediations still sitting on that other worktree, including the production avatar URL contract, were left for separate review.
 
@@ -32,7 +31,7 @@ Nothing was merged to `main`. Nothing was deployed. Production data, IAM, branch
 - Non-sensitive customer FAQ replies can be cached per salon.
 - Existing per-user and per-salon request limits remain. Monthly salon and application spend caps reserve estimated cost before generation.
 - Input tokens, output tokens, and estimated cost are recorded on monthly spend documents.
-- Provider 402 / exhausted credits, 429, timeouts, missing keys, and outages map to stable error codes. Customer FAQ and navigation remain available when OpenAI is unavailable.
+- Provider 402 / exhausted credits, 429, timeouts, missing keys, and outages map to stable error codes. Customer FAQ and navigation remain available when OpenAI is missing or a paid call fails. Owner analysis still returns a clear error rather than a fabricated summary.
 - Optional Secret Manager resource names can supply a key when the environment variable is empty.
 
 ## Architecture overview
@@ -79,6 +78,7 @@ The React, TypeScript, Express, Firebase, and Cloud Run architecture is unchange
 - `tests/assistant.test.ts`
 - `tests/openaiChatbot.test.ts`
 - `tests/openaiBudget.test.ts`
+- `tests/openaiBudget.emulator.mjs`
 - `tests/aiSecurity.persistence.mjs`
 - `tests/marketing.persistence.mjs`
 - `tests/stagingReadiness.emulator.mjs`
@@ -91,8 +91,8 @@ Live OpenAI credentials were not used. No successful live API test is claimed. T
 | Check | Result |
 | --- | --- |
 | `npm run lint` | Pass |
-| `npm run test:ai` | Pass, 41 tests |
-| `npm run test:ai:rules` | Pass, 15 emulator checks |
+| `npm run test:ai` | Pass, 43 tests |
+| `npm run test:ai:rules` | Pass, 15 AI security emulator checks plus concurrent monthly budget enforcement |
 | `npm run test:marketing` | Pass, 7 tests |
 | `npm run test:inventory` / `test:inventory-restock` | Pass |
 | `npm run test:loyalty` | Pass |
@@ -108,7 +108,7 @@ Live OpenAI credentials were not used. No successful live API test is claimed. T
 | `npm run audit:prod` | Pass, 0 high vulnerabilities |
 | `npm run build` | Pass. Existing warning: main JS chunk about 1,262 kB |
 
-Covered with mocks: customer and owner replies, FAQ without AI, provider selection, missing credentials, billing exhaustion, usage accounting, budget rejection, response sanitization, authorization, and mobile/desktop chat layout constraints.
+Covered with mocks: customer and owner replies, FAQ without AI, provider selection, missing credentials, billing exhaustion, provider-outage navigation, usage accounting, budget rejection, concurrent monthly spend, response sanitization, authorization, and mobile/desktop chat layout constraints.
 
 ## Security and privacy considerations
 
@@ -184,8 +184,6 @@ Rollback:
 
 Implementation commit: `902b97a684f6fd01dcdc3e862555a30c704272a8`
 
-Documentation commit: `bc0c02f5dc5ced933dbd6fcc60b53c04c64b2fe6`
+Reliability commit: `2259bddeaa17a310c30a72c8a085c95f97ed8110`
 
-SHA note commit: `e0e32d8850bc3a5da97461e1973ce05dcb87b5f2`
-
-The review-ready development commit SHA is the latest `feature/openai-chatbot` HEAD. Confirm with `git rev-parse HEAD`.
+The exact development commit SHA is the `feature/openai-chatbot` HEAD after this report is committed. Confirm with `git rev-parse HEAD`.
