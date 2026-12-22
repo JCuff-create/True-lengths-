@@ -12,7 +12,8 @@
 | Current `origin/main` at start | `beeba99ab976b6b67905286d20894726385992db` |
 | Implementation commit SHA | `902b97a684f6fd01dcdc3e862555a30c704272a8` |
 | Documentation commit SHA | `bc0c02f5dc5ced933dbd6fcc60b53c04c64b2fe6` |
-| Development commit SHA | Feature branch HEAD after the SHA note commit; confirm with `git rev-parse HEAD` |
+| SHA note commit | `e0e32d8850bc3a5da97461e1973ce05dcb87b5f2` |
+| Development commit SHA | `e0e32d8850bc3a5da97461e1973ce05dcb87b5f2` until this SHA field is updated; the review HEAD is the latest commit on `feature/openai-chatbot` |
 
 The current checkout at `/Users/javencuff/Developer/True-lengths-` remained on `chore/overnight-hardening-20261215` with its uncommitted work untouched. The pending production-remediation worktree on `security/public-directory-avatar` was not modified. This branch starts from the latest hosted-verified application commit `6489724`, which already contains the fifth-audit remediations plus the public-directory avatar fix. Uncommitted local remediations still sitting on that other worktree, including the production avatar URL contract, were left for separate review.
 
@@ -185,4 +186,6 @@ Implementation commit: `902b97a684f6fd01dcdc3e862555a30c704272a8`
 
 Documentation commit: `bc0c02f5dc5ced933dbd6fcc60b53c04c64b2fe6`
 
-The exact development commit SHA is the `feature/openai-chatbot` HEAD after this SHA note is committed. Confirm with `git rev-parse HEAD`.
+SHA note commit: `e0e32d8850bc3a5da97461e1973ce05dcb87b5f2`
+
+The review-ready development commit SHA is the latest `feature/openai-chatbot` HEAD. Confirm with `git rev-parse HEAD`.
