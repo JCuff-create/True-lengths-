@@ -86,7 +86,7 @@ test('Secret Manager resource names must be explicit project secrets', () => {
   assert.throws(() => normalizeSecretResource('openai-key'), /Invalid Secret Manager/);
 });
 
-async function withCustomerApi(generate: ((request: unknown) => Promise<{ text: string }>) | null, run: (base: string) => Promise<void>) {
+async function withCustomerApi(generate: ((request: unknown) => Promise<{ text: string }>) | null, run: (base: string) => Promise<void>, reserve: () => Promise<void> = async () => { throw new Error('FAQ must not reserve paid usage'); }) {
   const app = express();
   app.use(express.json());
   app.post('/api/ai/customer-assistant', createAssistantHandler('customer', {
@@ -96,7 +96,7 @@ async function withCustomerApi(generate: ((request: unknown) => Promise<{ text: 
     access: {
       timeoutMs: 1000,
       authorize: async () => ({ uid: 'cust-1', role: 'customer', salonId: 'salon-a' }),
-      reserve: async () => { throw new Error('FAQ must not reserve paid usage'); },
+      reserve,
       businessData: async () => ({}),
     },
   }));
@@ -119,6 +119,24 @@ test('customer FAQ answers without calling the provider or reserving paid usage'
     assert.match(body.text, /\$75/);
     assert.equal(calls, 0);
   });
+});
+
+test('resolveConfiguredSecret prefers the environment key and skips Secret Manager', async () => {
+  const { resolveConfiguredSecret } = await import('../src/server/ai/secrets');
+  assert.equal(await resolveConfiguredSecret({ envValue: 'env-fixture-key', secretResource: 'projects/demo/secrets/openai-key' }), 'env-fixture-key');
+  assert.equal(await resolveConfiguredSecret({}), undefined);
+});
+
+test('customer navigation remains available when the provider fails', async () => {
+  await withCustomerApi(async () => { throw Object.assign(new Error('SECRET-provider-message'), { status: 402 }); }, async (base) => {
+    const response = await fetch(`${base}/api/ai/customer-assistant`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: 'Give me a custom silk press routine for humidity' }),
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.match(body.text, /Book/);
+    assert.equal(JSON.stringify(body).includes('SECRET'), false);
+  }, async () => {});
 });
 
 test('customer navigation remains available when the provider is missing', async () => {

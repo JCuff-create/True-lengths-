@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Firestore } from 'firebase-admin/firestore';
 
 export const AI_MAX_OUTPUT_TOKENS = 1024;
+export const AI_MAX_CONFIGURED_OUTPUT_TOKENS = 4096;
 export const AI_MAX_CONTENT_BYTES = 18000;
 export const AI_MAX_SYSTEM_BYTES = 6000;
 export class AiAccessError extends Error {
@@ -80,7 +81,7 @@ export function createAiAccess(options: {
       return actor;
     },
     async reserve(actor, units, signal) {
-      if (!Number.isSafeInteger(units) || units < 1 || units > AI_MAX_CONTENT_BYTES + AI_MAX_SYSTEM_BYTES + AI_MAX_OUTPUT_TOKENS) {
+      if (!Number.isSafeInteger(units) || units < 1 || units > AI_MAX_CONTENT_BYTES + AI_MAX_SYSTEM_BYTES + AI_MAX_CONFIGURED_OUTPUT_TOKENS) {
         throw new AiAccessError(413, 'AI_INPUT_TOO_LARGE', 'This conversation is too long. Start a new chat.');
       }
       signal.throwIfAborted();

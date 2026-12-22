@@ -179,6 +179,10 @@ export function createAssistantHandler(kind: AssistantKind, options: AssistantHa
           if (kind === 'customer' && facts) {
             const faq = answerCustomerFaq(trimmed, facts);
             if (faq) return { text: faq.text, suggestions: faq.suggestions };
+            return {
+              text: 'The AI assistant is unavailable right now. You can still ask about services, prices, hours, booking, stylists, or your appointments, and you can use Home, Book, My Appointments, Gallery, and Loyalty.',
+              suggestions: DEFAULT_SUGGESTIONS.customer,
+            };
           }
           throw error;
         }
