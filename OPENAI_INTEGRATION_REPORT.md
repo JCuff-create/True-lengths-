@@ -12,7 +12,7 @@
 | Current `origin/main` at start | `beeba99ab976b6b67905286d20894726385992db` |
 | Implementation commit SHA | `902b97a684f6fd01dcdc3e862555a30c704272a8` |
 | Reliability commit SHA | `2259bddeaa17a310c30a72c8a085c95f97ed8110` |
-| Development commit SHA | `180b62a813f1e59e59423d961fa51329787620a5` |
+| Development commit SHA | `23fc86989b9f52c67da7a448709b423e04362fd2` |
 
 The current checkout at `/Users/javencuff/Developer/True-lengths-` remained on `chore/overnight-hardening-20261215` with its uncommitted work untouched. The pending production-remediation worktree on `security/public-directory-avatar` was not modified. This branch starts from the latest hosted-verified application commit `6489724`, which already contains the fifth-audit remediations plus the public-directory avatar fix. Uncommitted local remediations still sitting on that other worktree, including the production avatar URL contract, were left for separate review.
 
@@ -186,4 +186,4 @@ Implementation commit: `902b97a684f6fd01dcdc3e862555a30c704272a8`
 
 Reliability commit: `2259bddeaa17a310c30a72c8a085c95f97ed8110`
 
-Exact development commit SHA: `180b62a813f1e59e59423d961fa51329787620a5`
+Exact development commit SHA: `23fc86989b9f52c67da7a448709b423e04362fd2`
