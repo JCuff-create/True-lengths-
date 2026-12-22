@@ -13,6 +13,8 @@ const patterns = [
   { name: 'private key block', re: /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/ },
   { name: 'Google service account', re: /"type"\s*:\s*"service_account"/ },
   { name: 'Gemini/server API key assignment', re: /GEMINI_API_KEY\s*[:=]\s*['"][^'"]{8,}['"]/ },
+  { name: 'OpenAI/server API key assignment', re: /OPENAI_API_KEY\s*[:=]\s*['"][^'"]{8,}['"]/ },
+  { name: 'OpenAI secret-looking token', re: /\bsk-(?:proj-)?[A-Za-z0-9_-]{16,}\b/ },
   { name: 'AWS secret', re: /AKIA[0-9A-Z]{16}/ },
 ];
 
@@ -31,7 +33,9 @@ function walk(dir) {
     const text = readFileSync(path, 'utf8');
     for (const pattern of patterns) {
       if (!pattern.re.test(text)) continue;
-      if (pattern.name === 'Gemini/server API key assignment' && /example-test-key|MY_GEMINI_API_KEY/.test(text) && relative(root, path).startsWith('tests/')) {
+      if ((pattern.name === 'Gemini/server API key assignment' || pattern.name === 'OpenAI/server API key assignment')
+        && /example-test-key|MY_GEMINI_API_KEY|MY_OPENAI_API_KEY|gemini-fixture-key/.test(text)
+        && relative(root, path).startsWith('tests/')) {
         continue;
       }
       hits.push(`${relative(root, path)}: ${pattern.name}`);

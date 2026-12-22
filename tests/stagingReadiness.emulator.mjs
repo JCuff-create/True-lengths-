@@ -200,7 +200,7 @@ try {
   databases.forEach((database, instance) => {
     const access = createAiAccess({ db: instrument(database, aiMetrics), verifyToken, limits: aiLimits({}), now: () => fixedTime });
     app.post(`/instance-${instance}/ai`, createAssistantHandler('customer', { access, model: 'synthetic-provider', generate: async (request) => {
-      provider.calls++; const bytes = Buffer.byteLength(JSON.stringify(request.contents));
+      provider.calls++; const bytes = Buffer.byteLength(JSON.stringify(request.input));
       provider.inputJsonBytes += bytes; provider.reservedUnits += bytes + AI_MAX_SYSTEM_BYTES + AI_MAX_OUTPUT_TOKENS;
       provider.outputCapTokens += AI_MAX_OUTPUT_TOKENS;
       await new Promise((resolve) => setTimeout(resolve, 20)); return { text: 'Synthetic reply only.' };

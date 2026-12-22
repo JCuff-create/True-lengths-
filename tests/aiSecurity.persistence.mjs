@@ -96,11 +96,11 @@ export async function runAiSecurityChecks(testEnv, check) {
         assert.equal((await post('owner', 'ai-outsider')).status, 200);
         assert.equal((await post('customer', 'ai-a')).status, 200);
       });
-      const instruction = requests[0].config.systemInstruction;
+      const instruction = requests[0].instructions;
       assert(instruction.includes('125')); assert(!instruction.includes('87654')); assert(!instruction.includes('999999'));
       assert(!instruction.includes('PRIVATE_CUSTOMER')); assert(!instruction.includes('PRIVATE_PHONE'));
-      assert(requests[1].config.systemInstruction.includes('87654')); assert(!requests[2].config.systemInstruction.includes('125'));
-      for (const request of requests) { assert.equal(request.config.maxOutputTokens, AI_MAX_OUTPUT_TOKENS); assert(request.config.abortSignal instanceof AbortSignal); }
+      assert(requests[1].instructions.includes('87654')); assert(!requests[2].instructions.includes('125'));
+      for (const request of requests) { assert.equal(request.maxOutputTokens, AI_MAX_OUTPUT_TOKENS); assert(request.signal instanceof AbortSignal); }
     });
     await check('AI per-user request rate limits stop further generation', async () => {
       await clear(); let calls = 0;
@@ -187,7 +187,7 @@ export async function runAiSecurityChecks(testEnv, check) {
     await check('AI real admission plus provider timeout preserves the shared reservation and blocks retry before generation', async () => {
       await clear(); let calls = 0; let providerSignal;
       await withApi(access({ userPerDay: 1, requestTimeoutMs: 1000 }), async (request) => {
-        calls++; providerSignal = request.config.abortSignal;
+        calls++; providerSignal = request.signal;
         return new Promise(() => {}); // Mock provider deliberately ignores abort.
       }, async (postA) => {
         const response = await postA('customer', 'ai-a');
@@ -228,7 +228,7 @@ export async function runAiSecurityChecks(testEnv, check) {
           authorize: async () => ({ uid: 'ai-owner', salonId: salon, role: 'owner' }), businessData: async () => ({ totalRevenue: 125 }) };
         if (stage === 'auth') security.authorize = never;
         if (stage === 'data') security.businessData = never;
-        await withApi(security, async (request) => { calls++; providerSignal = request.config.abortSignal; return never(); }, async (post) => {
+        await withApi(security, async (request) => { calls++; providerSignal = request.signal; return never(); }, async (post) => {
           assert.equal((await post('owner', 'ai-owner')).status, 504);
         });
       }
@@ -240,6 +240,8 @@ export async function runAiSecurityChecks(testEnv, check) {
         const ref = doc(testEnv.authenticatedContext(uid).firestore(), 'aiUsage/private-fixture');
         await assertFails(getDoc(ref)); await assertFails(updateDoc(ref, { requests: 0 })); await assertFails(deleteDoc(ref));
         await assertFails(setDoc(doc(testEnv.authenticatedContext(uid).firestore(), 'aiUsage/forged'), { requests: 0 }));
+        await assertFails(getDoc(doc(testEnv.authenticatedContext(uid).firestore(), 'aiResponseCache/private-cache')));
+        await assertFails(setDoc(doc(testEnv.authenticatedContext(uid).firestore(), 'aiResponseCache/forged'), { salonId: salon, text: 'nope' }));
       }
     });
   } finally { await deleteApp(secondAdmin); await deleteApp(admin); }
