@@ -11,7 +11,8 @@
 | Baseline parent | `b490ffd13f354b60c93ba834a646312c7ce1a834` |
 | Current `origin/main` at start | `beeba99ab976b6b67905286d20894726385992db` |
 | Implementation commit SHA | `902b97a684f6fd01dcdc3e862555a30c704272a8` |
-| Development commit SHA | The documentation commit that contains this report; see git log on `feature/openai-chatbot` |
+| Documentation commit SHA | `bc0c02f5dc5ced933dbd6fcc60b53c04c64b2fe6` |
+| Development commit SHA | Feature branch HEAD after the SHA note commit; confirm with `git rev-parse HEAD` |
 
 The current checkout at `/Users/javencuff/Developer/True-lengths-` remained on `chore/overnight-hardening-20261215` with its uncommitted work untouched. The pending production-remediation worktree on `security/public-directory-avatar` was not modified. This branch starts from the latest hosted-verified application commit `6489724`, which already contains the fifth-audit remediations plus the public-directory avatar fix. Uncommitted local remediations still sitting on that other worktree, including the production avatar URL contract, were left for separate review.
 
@@ -182,4 +183,6 @@ Rollback:
 
 Implementation commit: `902b97a684f6fd01dcdc3e862555a30c704272a8`
 
-The exact branch HEAD after this report is committed is the documentation commit on `feature/openai-chatbot`. Use `git rev-parse HEAD` on that branch for the final SHA.
+Documentation commit: `bc0c02f5dc5ced933dbd6fcc60b53c04c64b2fe6`
+
+The exact development commit SHA is the `feature/openai-chatbot` HEAD after this SHA note is committed. Confirm with `git rev-parse HEAD`.
