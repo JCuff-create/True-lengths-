@@ -26,6 +26,9 @@ for (const kind of ['customer', 'owner'] as const) {
     await assert.rejects(requestAssistant(kind, { prompt: 'Help', history: [] }, async () =>
       Response.json({ error: 'RAW SECRET: never display' }, { status: 500 })),
     (error: unknown) => error instanceof AssistantRequestError && !error.message.includes('SECRET'));
+    await assert.rejects(requestAssistant(kind, { prompt: 'Help', history: [] }, async () =>
+      Response.json({ error: { code: 'AI_BILLING_EXHAUSTED', message: 'The AI service has no remaining credits. Basic salon questions are still available.' } }, { status: 503 })),
+    (error: unknown) => error instanceof AssistantRequestError && error.code === 'AI_BILLING_EXHAUSTED' && !error.message.includes('SECRET'));
   });
 
   test(`${kind} chat client handles HTML/static-host responses, null JSON and empty replies`, async () => {

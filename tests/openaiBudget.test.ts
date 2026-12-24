@@ -41,7 +41,7 @@ test('monthly salon and application budgets reject concurrent overspend', async 
   const { api } = memoryDb();
   const budget = createAiBudget({
     db: api as never,
-    config: { salonMonthlySpendCents: 1, appMonthlySpendCents: 1, inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.5 },
+    config: { userMonthlySpendCents: 100, salonMonthlySpendCents: 1, appMonthlySpendCents: 1, inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.5 },
     now: () => Date.parse('2026-12-21T00:00:00Z'),
   });
   const actor = { uid: 'u1', salonId: 'salon-a', role: 'customer' as const };
@@ -54,7 +54,7 @@ test('usage recording stores tokens and estimated cost after a reservation', asy
   const { api, docs } = memoryDb();
   const budget = createAiBudget({
     db: api as never,
-    config: { salonMonthlySpendCents: 2500, appMonthlySpendCents: 10000, inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.5 },
+    config: { userMonthlySpendCents: 100, salonMonthlySpendCents: 500, appMonthlySpendCents: 10000, inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.5 },
     now: () => Date.parse('2026-12-21T00:00:00Z'),
   });
   const actor = { uid: 'u1', salonId: 'salon-a', role: 'owner' as const };
@@ -64,6 +64,21 @@ test('usage recording stores tokens and estimated cost after a reservation', asy
   assert(stored);
   assert.equal(stored?.outputTokens, 200);
   assert.equal(stored?.estimatedCostMicros, 200);
+});
+
+test('unverified usage leaves the reservation in place instead of recording zero cost', async () => {
+  const { api, docs } = memoryDb();
+  const budget = createAiBudget({
+    db: api as never,
+    config: { userMonthlySpendCents: 100, salonMonthlySpendCents: 500, appMonthlySpendCents: 10000, inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.5 },
+    now: () => Date.parse('2026-12-21T00:00:00Z'),
+  });
+  const actor = { uid: 'u1', salonId: 'salon-a', role: 'owner' as const };
+  const reservation = await budget.reserve(actor, 1424, new AbortController().signal);
+  await budget.record(actor, reservation, { inputTokens: 0, outputTokens: 0 });
+  const stored = [...docs.values()].find((value) => value.requests === 1);
+  assert.equal(stored?.estimatedCostMicros, 1424);
+  assert.equal(stored?.reservedCostMicros, 1424);
 });
 
 test('response cache is isolated by salon and ignores expired entries', async () => {

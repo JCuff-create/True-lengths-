@@ -64,6 +64,15 @@ test('FAQ answers verified prices, hours, booking, stylists, navigation and the 
   assert.match(mine.text, /2026-12-22/);
   assert.equal(mine.cacheable, false);
   assert.equal(answerCustomerFaq('How should I moisturize 4C hair overnight?', knowledge), null);
+  assert.equal(answerCustomerFaq('Which salon service fits my needs?', knowledge), null);
+  assert.equal(answerCustomerFaq('How can I prepare for my appointment?', knowledge), null);
+});
+
+test('default monthly budgets keep the $100 global cap and a $5 salon pilot cap', () => {
+  const config = aiRuntimeConfiguration({});
+  assert.equal(config.appMonthlySpendCents, 10000);
+  assert.equal(config.salonMonthlySpendCents, 500);
+  assert.equal(config.userMonthlySpendCents, 100);
 });
 
 test('FAQ never invents catalog facts when verified data is missing', () => {
@@ -127,19 +136,23 @@ test('resolveConfiguredSecret prefers the environment key and skips Secret Manag
   assert.equal(await resolveConfiguredSecret({}), undefined);
 });
 
-test('customer navigation remains available when the provider fails', async () => {
+test('customer FAQ remains available when the provider fails and non-FAQ errors stay mapped', async () => {
   await withCustomerApi(async () => { throw Object.assign(new Error('SECRET-provider-message'), { status: 402 }); }, async (base) => {
+    const faq = await fetch(`${base}/api/ai/customer-assistant`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: 'How do I book an appointment?' }),
+    });
+    assert.equal(faq.status, 200);
     const response = await fetch(`${base}/api/ai/customer-assistant`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: 'Give me a custom silk press routine for humidity' }),
     });
-    assert.equal(response.status, 200);
+    assert.equal(response.status, 503);
     const body = await response.json();
-    assert.match(body.text, /Book/);
+    assert.equal(body.error.code, 'AI_BILLING_EXHAUSTED');
     assert.equal(JSON.stringify(body).includes('SECRET'), false);
   }, async () => {});
 });
 
-test('customer navigation remains available when the provider is missing', async () => {
+test('customer FAQ remains available when the provider is missing', async () => {
   await withCustomerApi(null, async (base) => {
     const faq = await fetch(`${base}/api/ai/customer-assistant`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: 'How do I book an appointment?' }),
@@ -148,8 +161,8 @@ test('customer navigation remains available when the provider is missing', async
     const fallback = await fetch(`${base}/api/ai/customer-assistant`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: 'Give me a custom silk press routine for humidity' }),
     });
-    assert.equal(fallback.status, 200);
-    assert.match((await fallback.json()).text, /Book/);
+    assert.equal(fallback.status, 503);
+    assert.equal((await fallback.json()).error.code, 'AI_NOT_CONFIGURED');
   });
 });
 

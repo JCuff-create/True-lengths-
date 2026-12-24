@@ -12,8 +12,10 @@ export const DEFAULT_CACHE_TTL_SECONDS = 900;
 // GPT-6 Luna standard short-context rates published by OpenAI: $0.10 / $0.50 per 1M tokens.
 export const DEFAULT_INPUT_USD_PER_MILLION = 0.10;
 export const DEFAULT_OUTPUT_USD_PER_MILLION = 0.50;
-export const DEFAULT_SALON_MONTHLY_SPEND_CENTS = 2500;
+export const DEFAULT_USER_MONTHLY_SPEND_CENTS = 100;
+export const DEFAULT_SALON_MONTHLY_SPEND_CENTS = 500;
 export const DEFAULT_APP_MONTHLY_SPEND_CENTS = 10000;
+export const GLOBAL_BUDGET_ALERT_PERCENTS = [50, 75, 90] as const;
 
 const PLACEHOLDER_KEYS = new Set(['', 'MY_OPENAI_API_KEY', 'MY_GEMINI_API_KEY']);
 const PROVIDERS = new Set<AiProviderId>(['openai', 'gemini']);
@@ -35,6 +37,7 @@ export type AiRuntimeConfig = {
   cacheTtlSeconds: number;
   inputUsdPerMillion: number;
   outputUsdPerMillion: number;
+  userMonthlySpendCents: number;
   salonMonthlySpendCents: number;
   appMonthlySpendCents: number;
 };
@@ -97,6 +100,7 @@ export function aiRuntimeConfiguration(env: Record<string, string | undefined>):
     cacheTtlSeconds: readPositiveInt(env, 'AI_CACHE_TTL_SECONDS', DEFAULT_CACHE_TTL_SECONDS, 86400),
     inputUsdPerMillion: readNonNegativeNumber(env, 'AI_INPUT_USD_PER_MILLION', DEFAULT_INPUT_USD_PER_MILLION, 1000),
     outputUsdPerMillion: readNonNegativeNumber(env, 'AI_OUTPUT_USD_PER_MILLION', DEFAULT_OUTPUT_USD_PER_MILLION, 1000),
+    userMonthlySpendCents: readPositiveInt(env, 'AI_USER_MONTHLY_SPEND_CENTS', DEFAULT_USER_MONTHLY_SPEND_CENTS, 10_000_000),
     salonMonthlySpendCents: readPositiveInt(env, 'AI_SALON_MONTHLY_SPEND_CENTS', DEFAULT_SALON_MONTHLY_SPEND_CENTS, 10_000_000),
     appMonthlySpendCents: readPositiveInt(env, 'AI_APP_MONTHLY_SPEND_CENTS', DEFAULT_APP_MONTHLY_SPEND_CENTS, 100_000_000),
   };

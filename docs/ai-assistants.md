@@ -12,7 +12,7 @@ The integration is salon-scoped so the same server modules can serve hair salons
 4. Restart the server after changing the key, provider, or model. Process-injected settings take precedence over `.env.local`, then `.env`.
 5. Sign in and ask each chat a question and a contextual follow-up. Both chats send a Firebase ID token. Only active owners may use the owner advisor or Marketing copy generation.
 
-Customer questions about services, prices, hours, booking, published stylists, navigation, and the signed-in customer's own appointments are answered from verified salon data without a paid model call. Other customer questions and owner analysis use the configured provider.
+Straightforward customer questions about services, prices, hours, booking, published stylists, navigation, and the signed-in customer's own appointments are answered from verified salon data without a paid model call. Ambiguous, advisory, hair-care, appointment-preparation, and service-fit questions go to the configured provider. Salon-wide cache stores only verified public FAQ replies. Personalized model responses are never shared across customers.
 
 The owner advisor loads salon-scoped aggregates: appointment revenue, upcoming counts, retention counts, and low-stock inventory names and quantities. Browser-supplied metrics and salon identifiers are ignored. It does not load customer names, contact details, client lists, supplier credentials, or purchasing URLs. Recommendations cannot change business records; an owner must approve any change in the salon app.
 
@@ -29,7 +29,7 @@ Default request limits remain:
 | User | 6 | 50 | 500,000 |
 | Salon | 60 | 500 | 5,000,000 |
 
-Default monthly spend caps are `AI_SALON_MONTHLY_SPEND_CENTS=2500` and `AI_APP_MONTHLY_SPEND_CENTS=10000`. Raise the application cap before a multi-salon rollout.
+Default monthly spend caps are `AI_USER_MONTHLY_SPEND_CENTS=100` ($1), `AI_SALON_MONTHLY_SPEND_CENTS=500` ($5), and `AI_APP_MONTHLY_SPEND_CENTS=10000` ($100). The application does not raise these limits automatically. Global spend alerts are logged at 50%, 75%, and 90% of the application cap. Missing provider usage keeps the reservation in place and is not recorded as confirmed zero-cost consumption.
 
 FAQ answers do not reserve paid usage, so catalog and navigation questions remain available when the provider is missing, out of credits, or over budget.
 
@@ -44,6 +44,7 @@ FAQ answers do not reserve paid usage, so catalog and navigation questions remai
 - `GEMINI_API_KEY` / `GEMINI_MODEL`: used only when Gemini is the selected or explicit fallback provider.
 - `AI_MAX_INPUT_TOKENS`, `AI_MAX_OUTPUT_TOKENS`, `AI_MAX_HISTORY_MESSAGES`, `AI_CACHE_TTL_SECONDS`.
 - `AI_INPUT_USD_PER_MILLION`, `AI_OUTPUT_USD_PER_MILLION` for estimated cost accounting.
+- `AI_USER_MONTHLY_SPEND_CENTS`, `AI_SALON_MONTHLY_SPEND_CENTS`, `AI_APP_MONTHLY_SPEND_CENTS` for separate monthly budgets.
 - HTTPS egress must permit `api.openai.com` for OpenAI, or `generativelanguage.googleapis.com` for Gemini.
 
 Cloud Run can bind Secret Manager values into environment variables, which is the preferred production path. The optional `*_SECRET` loader uses Application Default Credentials and requires `secretmanager.versions.access`. This branch does not create secrets or change IAM.

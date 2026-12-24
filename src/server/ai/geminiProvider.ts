@@ -1,5 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import type { AiGenerate, AiGenerateRequest, AiGenerateResult } from './types';
+import { usageFromProviderCounts } from './usage';
 
 export function createGeminiGenerate(apiKey: string, timeoutMs = 25000): AiGenerate {
   const client = new GoogleGenAI({
@@ -22,10 +23,7 @@ export function createGeminiGenerate(apiKey: string, timeoutMs = 25000): AiGener
     const usage = (response as { usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number } }).usageMetadata;
     return {
       text: response.text ?? '',
-      usage: {
-        inputTokens: Number(usage?.promptTokenCount) || 0,
-        outputTokens: Number(usage?.candidatesTokenCount) || 0,
-      },
+      usage: usageFromProviderCounts(usage?.promptTokenCount, usage?.candidatesTokenCount),
     };
   };
 }

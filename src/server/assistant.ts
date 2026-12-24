@@ -1,7 +1,7 @@
 import type { RequestHandler } from 'express';
 import { AiAccessError, AI_MAX_CONTENT_BYTES, AI_MAX_SYSTEM_BYTES, withAiDeadline, type AiAccess, type AiActor } from './aiAccess';
 import { DEFAULT_GEMINI_MODEL } from './ai/config';
-import { answerCustomerFaq, isCacheableCustomerPrompt } from './ai/faq';
+import { answerCustomerFaq, classifyCustomerFaqIntent, isPublicCacheableFaq } from './ai/faq';
 import type { CustomerKnowledge, SalonKnowledge } from './ai/knowledge';
 import { customerInstruction, ownerInstruction } from './ai/prompts';
 import { boundConversation, estimateTokens, sanitizeUntrustedText } from './ai/sanitize';
@@ -9,6 +9,7 @@ import type { AiBudget } from './ai/budget';
 import type { SalonResponseCache } from './ai/cache';
 import type { AiGenerate, AiGenerateRequest, AiReasoningEffort } from './ai/types';
 import { estimateReservationMicros, type AiRuntimeConfig } from './ai/config';
+import { verifiedTokenUsage } from './ai/usage';
 
 export { DEFAULT_GEMINI_MODEL };
 const MAX_PROMPT_LENGTH = 8000;
@@ -99,6 +100,18 @@ async function customerFacts(options: AssistantHandlerOptions, actor: AiActor, s
   return options.knowledge.customer(actor, signal);
 }
 
+function customerModelContext(facts: CustomerKnowledge, prompt: string) {
+  const intent = classifyCustomerFaqIntent(prompt);
+  const includeAppointments = intent === 'appointments' || /\b(appointment|booking|visit)\b/i.test(prompt);
+  return {
+    salonName: facts.salonName,
+    hoursNote: facts.hoursNote,
+    services: facts.services.slice(0, 40).map(({ name, category, price, durationMinutes }) => ({ name, category, price, durationMinutes })),
+    stylists: facts.stylists.slice(0, 20).map(({ name, roleTitle, specialties }) => ({ name, roleTitle, specialties })),
+    appointments: includeAppointments ? facts.appointments.slice(0, 8) : [],
+  };
+}
+
 export function createAssistantHandler(kind: AssistantKind, options: AssistantHandlerOptions): RequestHandler {
   const maxOutputTokens = options.maxOutputTokens ?? 1024;
   const maxInputTokens = options.maxInputTokens ?? 4000;
@@ -116,19 +129,16 @@ export function createAssistantHandler(kind: AssistantKind, options: AssistantHa
         const facts = kind === 'customer' ? await customerFacts(options, actor, signal) : undefined;
         if (kind === 'customer' && facts) {
           const faq = answerCustomerFaq(trimmed, facts);
-          if (faq) return { text: faq.text, suggestions: faq.suggestions };
-          if (options.cache && isCacheableCustomerPrompt(trimmed) && (!Array.isArray(history) || history.length <= 1)) {
+          if (faq) {
+            if (faq.cacheable && options.cache) await options.cache.set(actor.salonId, trimmed, faq).catch(() => undefined);
+            return { text: faq.text, suggestions: faq.suggestions };
+          }
+          if (options.cache && isPublicCacheableFaq(trimmed) && (!Array.isArray(history) || history.length <= 1)) {
             const cached = await options.cache.get(actor.salonId, trimmed);
             if (cached) return cached;
           }
         }
         if (!options.generate) {
-          if (kind === 'customer' && facts) {
-            return {
-              text: 'The AI assistant is unavailable right now. You can still ask about services, prices, hours, booking, stylists, or your appointments, and you can use Home, Book, My Appointments, Gallery, and Loyalty.',
-              suggestions: DEFAULT_SUGGESTIONS.customer,
-            };
-          }
           throw new AiAccessError(503, 'AI_NOT_CONFIGURED', 'The AI assistant has not been connected yet. Please contact salon support.');
         }
         const retainedTurns = conversationTurns(history, trimmed, Math.max(maxHistoryMessages, 12));
@@ -140,13 +150,7 @@ export function createAssistantHandler(kind: AssistantKind, options: AssistantHa
           ? await options.budget.reserve(actor, estimateReservationMicros({ ...options.runtime, maxInputTokens, maxOutputTokens }), signal)
           : undefined;
         const businessData = kind === 'owner' ? await options.access.businessData(actor, signal) : undefined;
-        const compactFacts = facts ? {
-          salonName: facts.salonName,
-          hoursNote: facts.hoursNote,
-          services: facts.services.slice(0, 40).map(({ name, category, price, durationMinutes }) => ({ name, category, price, durationMinutes })),
-          stylists: facts.stylists.slice(0, 20).map(({ name, roleTitle, specialties }) => ({ name, roleTitle, specialties })),
-          appointments: facts.appointments.slice(0, 8),
-        } : { note: 'No verified catalog was loaded for this request.' };
+        const compactFacts = facts ? customerModelContext(facts, trimmed) : { note: 'No verified catalog was loaded for this request.' };
         const systemInstruction = kind === 'customer' ? customerInstruction(compactFacts) : ownerInstruction(businessData);
         if (Buffer.byteLength(systemInstruction, 'utf8') > AI_MAX_SYSTEM_BYTES) throw new AiAccessError(413, 'AI_INPUT_TOO_LARGE', 'The analysis context is too large.');
         if (estimateTokens(systemInstruction) + turns.reduce((sum, turn) => sum + estimateTokens(turn.text), 0) > maxInputTokens + 1500) {
@@ -166,23 +170,15 @@ export function createAssistantHandler(kind: AssistantKind, options: AssistantHa
           signal.throwIfAborted();
           const parsed = parseAssistantReply(response.text ?? '', kind);
           if (reservation && options.budget) {
-            await options.budget.record(actor, reservation, response.usage || {
-              inputTokens: estimateTokens(systemInstruction) + turns.reduce((sum, turn) => sum + estimateTokens(turn.text), 0),
-              outputTokens: estimateTokens(parsed.text),
-            });
-          }
-          if (kind === 'customer' && options.cache && facts && isCacheableCustomerPrompt(trimmed) && (!Array.isArray(history) || history.length <= 1)) {
-            await options.cache.set(actor.salonId, trimmed, parsed).catch(() => undefined);
+            const usage = verifiedTokenUsage(response.usage);
+            await options.budget.record(actor, reservation, usage || { inputTokens: 0, outputTokens: 0 });
+            if (!usage) console.error(`AI ${kind}: AI_USAGE_UNRECONCILED`);
           }
           return parsed;
         } catch (error) {
           if (kind === 'customer' && facts) {
             const faq = answerCustomerFaq(trimmed, facts);
             if (faq) return { text: faq.text, suggestions: faq.suggestions };
-            return {
-              text: 'The AI assistant is unavailable right now. You can still ask about services, prices, hours, booking, stylists, or your appointments, and you can use Home, Book, My Appointments, Gallery, and Loyalty.',
-              suggestions: DEFAULT_SUGGESTIONS.customer,
-            };
           }
           throw error;
         }

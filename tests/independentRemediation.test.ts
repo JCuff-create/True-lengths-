@@ -121,7 +121,7 @@ test('IA-05 avatar API URLs ignore untrusted forwarded host headers', () => {
     const url = privateAvatarApiUrl(req as any, 'user-1');
     assert.equal(url.includes('attacker.example'), false);
     assert.equal(url.includes('untrusted-host.example'), false);
-    assert.match(url, /^(https:\/\/salon\.example)?\/api\/avatars\/user-1$/);
+    assert.equal(url, '/api/avatars/user-1');
   } finally {
     if (previous === undefined) delete process.env.APP_URL;
     else process.env.APP_URL = previous;

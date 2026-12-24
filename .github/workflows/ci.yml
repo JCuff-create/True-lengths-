@@ -39,6 +39,9 @@ jobs:
       - name: AI assistant tests
         run: npm run test:ai
 
+      - name: AI security and budget emulator tests
+        run: npm run test:ai:rules
+
       - name: Inventory tests
         run: npm run test:inventory && npm run test:inventory-restock
 

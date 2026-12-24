@@ -1,10 +1,13 @@
 import type { CustomerKnowledge } from './knowledge';
 
-export type FaqReply = { text: string; suggestions: string[]; cacheable: boolean };
+export type FaqIntent = 'appointments' | 'catalog' | 'hours' | 'stylists' | 'booking' | 'navigation';
+export type FaqReply = { text: string; suggestions: string[]; cacheable: boolean; intent: FaqIntent };
 
 const SUGGESTIONS = {
   customer: ['What services do you offer?', 'How do I book an appointment?', 'Where can I see my appointments?'],
 };
+
+const COMPLEX_OR_ADVICE = /\b(care|caring|moistur\w*|hydrat\w*|routine|humidity|protectant|prep|prepare|preparing|recommend\w*|advice|overnight|wash|oil|locs care|fit|fits|which salon service|how should|how can i protect|between appointments)\b/;
 
 function normalize(prompt: string) {
   return prompt.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -42,37 +45,66 @@ function listAppointments(knowledge: CustomerKnowledge) {
   return knowledge.appointments.map((item) => `${item.date} ${item.time}: ${item.serviceName} with ${item.stylistName || 'your stylist'} (${item.status || 'status unavailable'})`).join('; ');
 }
 
-export function answerCustomerFaq(prompt: string, knowledge: CustomerKnowledge): FaqReply | null {
+export function classifyCustomerFaqIntent(prompt: string): FaqIntent | null {
   const text = normalize(prompt);
   if (!text) return null;
+  if (COMPLEX_OR_ADVICE.test(text) && !/\b(how much|price|prices|pricing)\b/.test(text)) return null;
+
+  const appointmentLookup = /\b(when is my (next )?appointment|what (are|is) my (upcoming )?(appointments?|bookings?)|show( me)? my (upcoming )?(appointments?|bookings?)|do i have (an |any )?(upcoming )?(appointments?|bookings?)|my upcoming appointments?)\b/.test(text)
+    || /^(when is my appointment|what are my appointments|my appointments)$/.test(text);
+  if (appointmentLookup) return 'appointments';
+
+  const catalog = /\b(what services( and prices)?( do you (offer|have))?|services and prices|service menu|price list|what are your prices|how much (is|are|does|do)|what do you (offer|charge)|how much are)\b/.test(text);
+  if (catalog) return 'catalog';
+
+  const hours = /\b(what are your hours|what are the hours|when are you open|when do you (open|close)|what time do you (open|close)|opening hours|business hours|salon hours)\b/.test(text);
+  if (hours) return 'hours';
+
+  const stylists = /\b(which stylists?( should i book)?|who are (your |the )?stylists?|list (your |the )?stylists?|published stylists?|who can i book)\b/.test(text);
+  if (stylists) return 'stylists';
+
+  const booking = /\b(how do i book|how can i book|how to book|how do i schedule|booking instructions|how do i make an appointment)\b/.test(text);
+  if (booking) return 'booking';
+
+  const navigation = /\b(where (is|are|can i (see|find)|do i find) (my |the )?(loyalty|gallery|home|book|assistant|appointments?|account)|where can i see my appointments|how do i (open|find) (loyalty|gallery|home|book|assistant)|navigate to (loyalty|gallery|home|book))\b/.test(text);
+  if (navigation) return 'navigation';
+
+  return null;
+}
+
+export function answerCustomerFaq(prompt: string, knowledge: CustomerKnowledge): FaqReply | null {
+  const intent = classifyCustomerFaqIntent(prompt);
+  if (!intent) return null;
   const reply = (body: string, cacheable: boolean): FaqReply => ({
     text: body,
     suggestions: SUGGESTIONS.customer,
     cacheable,
+    intent,
   });
 
-  if (/\b(my appointment|my appointments|my booking|my bookings)\b/.test(text) || /\bwhen is my\b/.test(text)) {
+  if (intent === 'appointments') {
     return reply(`Here are the appointments stored for your account: ${listAppointments(knowledge)}`, false);
   }
-  if (/\b(price|prices|pricing|cost|how much)\b/.test(text) || /\b(service|services|menu|offer)\b/.test(text)) {
+  if (intent === 'catalog') {
     return reply(`${knowledge.salonName} verified services and prices: ${listServices(knowledge)}.`, true);
   }
-  if (/\b(hour|hours|open|close|closing|opening)\b/.test(text)) {
+  if (intent === 'hours') {
     return reply(listHours(knowledge), true);
   }
-  if (/\b(stylist|stylists|barber|recommend)\b/.test(text)) {
+  if (intent === 'stylists') {
     return reply(`Published stylists for ${knowledge.salonName}: ${listStylists(knowledge)}. Choose a stylist in Book to see current openings. I cannot invent availability.`, true);
   }
-  if (/\b(book|booking|schedule|reserve)\b/.test(text)) {
+  if (intent === 'booking') {
     return reply('To book, open Book, choose a service, stylist, date, and an available time, then confirm. Availability is shown only for open slots in that flow. I cannot invent openings.', true);
   }
-  if (/\b(where|navigate|navigation|find|loyalty|gallery|home|account)\b/.test(text)) {
-    return reply('Use Home for the salon overview, Book to schedule, My Appointments to review your visits, Gallery for looks, Loyalty for rewards, and Assistant for questions. Account details are in your profile menu.', true);
-  }
-  return null;
+  return reply('Use Home for the salon overview, Book to schedule, My Appointments to review your visits, Gallery for looks, Loyalty for rewards, and Assistant for questions. Account details are in your profile menu.', true);
+}
+
+export function isPublicCacheableFaq(prompt: string) {
+  const intent = classifyCustomerFaqIntent(prompt);
+  return intent !== null && intent !== 'appointments';
 }
 
 export function isCacheableCustomerPrompt(prompt: string) {
-  const text = normalize(prompt);
-  return !/\b(my appointment|my appointments|my booking|my bookings|my account|password|card|payment)\b/.test(text);
+  return isPublicCacheableFaq(prompt);
 }

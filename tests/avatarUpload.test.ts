@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   MAX_AVATAR_BYTES,
   isValidAvatarUrl,
+  storedAvatarFromUpload,
   validateAvatarFile,
 } from '../src/lib/avatarUpload';
 import { canUploadAvatar } from '../src/server/avatarAuthorization';
@@ -32,6 +33,30 @@ test('accepts only empty, private API, or approved public avatar URLs', () => {
   assert.equal(isValidAvatarUrl('https://attacker.example/api/avatars/user-1'), false);
   assert.equal(isValidAvatarUrl('data:image/jpeg;base64,abc'), false);
   assert.equal(isValidAvatarUrl('not-a-url'), false);
+});
+
+test('stores a same-origin private upload URL as the relative avatar path', () => {
+  const previous = globalThis.window;
+  globalThis.window = { location: { origin: 'https://salon.example' } } as any;
+  try {
+    assert.equal(storedAvatarFromUpload('/api/avatars/user-1'), '/api/avatars/user-1');
+    assert.equal(
+      storedAvatarFromUpload('https://salon.example/api/avatars/user-1'),
+      '/api/avatars/user-1',
+    );
+    assert.equal(
+      storedAvatarFromUpload('https://salon.example/api/avatars/user-1?v=10'),
+      '/api/avatars/user-1',
+    );
+    assert.equal(
+      storedAvatarFromUpload('https://attacker.example/api/avatars/user-1'),
+      'https://attacker.example/api/avatars/user-1',
+    );
+    assert.equal(isValidAvatarUrl(storedAvatarFromUpload('https://salon.example/api/avatars/user-1')), true);
+    assert.equal(isValidAvatarUrl(storedAvatarFromUpload('https://attacker.example/api/avatars/user-1')), false);
+  } finally {
+    globalThis.window = previous;
+  }
 });
 
 test('allows self avatar uploads only for an active profile', () => {

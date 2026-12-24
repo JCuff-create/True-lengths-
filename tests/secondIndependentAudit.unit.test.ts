@@ -115,8 +115,9 @@ test('IA-05 private avatar URLs ignore forwarded host and request host', () => {
   const relative = privateAvatarApiUrl(req as any, 'user-1', {});
   assert.equal(relative, '/api/avatars/user-1');
   const configured = privateAvatarApiUrl(req as any, 'user-1', { APP_URL: 'https://salon.example' });
-  assert.equal(configured, 'https://salon.example/api/avatars/user-1');
+  assert.equal(configured, '/api/avatars/user-1');
   assert.equal(configured.includes('attacker.example'), false);
+  assert.equal(configured.includes('salon.example'), false);
 });
 
 test('IA-02 invite enrollment fails closed without a verified matching email', async () => {

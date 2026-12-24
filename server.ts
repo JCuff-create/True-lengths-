@@ -339,7 +339,7 @@ let assistantOptions = {
 app.post('/api/ai/customer-assistant', (req, res, next) => createAssistantHandler('customer', assistantOptions)(req, res, next));
 app.post('/api/ai/owner-assistant', (req, res, next) => createAssistantHandler('owner', assistantOptions)(req, res, next));
 app.post('/api/marketing/copy', (req, res, next) => createMarketingCopyHandler({
-  access: aiAccess, model: assistantOptions.model, generate: assistantOptions.generate, budget: aiBudget, runtime: aiRuntimeConfig,
+  access: aiAccess, model: assistantOptions.model, generate: assistantOptions.generate, budget: aiBudget, runtime: aiRuntimeConfig, maxOutputTokens: assistantOptions.maxOutputTokens,
 })(req, res, next));
 
 // Healthcheck API

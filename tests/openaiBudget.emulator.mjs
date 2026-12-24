@@ -12,7 +12,7 @@ const first = initializeApp({ projectId }, `budget-a-${randomUUID()}`);
 const second = initializeApp({ projectId }, `budget-b-${randomUUID()}`);
 const dbA = getFirestore(first);
 const dbB = getFirestore(second);
-const config = { salonMonthlySpendCents: 1, appMonthlySpendCents: 1, inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.5 };
+const config = { userMonthlySpendCents: 100, salonMonthlySpendCents: 1, appMonthlySpendCents: 1, inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.5 };
 const actor = { uid: 'budget-user', salonId: 'budget-salon', role: 'customer' };
 const signal = new AbortController().signal;
 

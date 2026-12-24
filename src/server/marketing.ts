@@ -9,6 +9,7 @@ import { sanitizeUntrustedText } from './ai/sanitize';
 import type { AiGenerate } from './ai/types';
 import type { AiBudget } from './ai/budget';
 import { estimateReservationMicros, type AiRuntimeConfig } from './ai/config';
+import { verifiedTokenUsage } from './ai/usage';
 
 type OwnerOptions = { db: Firestore; verifyToken: (token: string) => Promise<{ uid: string }> };
 class CampaignAccessError extends Error {}
@@ -29,6 +30,7 @@ export function createMarketingCopyHandler(options: {
   access: AiAccess;
   model: string; generate: AiGenerate | null;
   budget?: AiBudget;
+  maxOutputTokens?: number;
   runtime?: Pick<AiRuntimeConfig, 'maxInputTokens' | 'maxOutputTokens' | 'inputUsdPerMillion' | 'outputUsdPerMillion'>;
 }): RequestHandler {
   return async (req, res) => {
@@ -41,17 +43,18 @@ export function createMarketingCopyHandler(options: {
           throw new AiAccessError(400, 'INVALID_CAMPAIGN', 'Choose an audience, channel, and campaign goal up to 120 characters.');
         }
         if (!options.generate) throw new AiAccessError(503, 'AI_NOT_CONFIGURED', 'AI copy is not connected. You can still write a campaign or use a template.');
+        const maxOutputTokens = options.maxOutputTokens ?? options.runtime?.maxOutputTokens ?? AI_MAX_OUTPUT_TOKENS;
         const contents = JSON.stringify({ audience: segment, channel, campaignGoal: title.trim() });
-        await options.access.reserve(actor, Buffer.byteLength(contents, 'utf8') + AI_MAX_SYSTEM_BYTES + AI_MAX_OUTPUT_TOKENS, signal);
+        await options.access.reserve(actor, Buffer.byteLength(contents, 'utf8') + AI_MAX_SYSTEM_BYTES + maxOutputTokens, signal);
         const reservation = options.budget && options.runtime
-          ? await options.budget.reserve(actor, estimateReservationMicros(options.runtime), signal)
+          ? await options.budget.reserve(actor, estimateReservationMicros({ ...options.runtime, maxOutputTokens }), signal)
           : undefined;
         signal.throwIfAborted();
         const result = await options.generate({
           model: options.model,
           instructions: MARKETING_INSTRUCTION,
           input: [{ role: 'user', text: contents }],
-          maxOutputTokens: AI_MAX_OUTPUT_TOKENS,
+          maxOutputTokens,
           reasoningEffort: 'low',
           signal,
         });
@@ -59,7 +62,9 @@ export function createMarketingCopyHandler(options: {
         const message = sanitizeUntrustedText((result.text || '').split('SUGGESTED_FOLLOWUPS:')[0], 4000);
         if (!message || message.length > 4000) throw new AiAccessError(502, 'AI_INVALID_RESPONSE', 'AI returned an unusable draft. Your previous draft was kept. Try again or use a template.');
         if (reservation && options.budget) {
-          await options.budget.record(actor, reservation, result.usage || { inputTokens: 0, outputTokens: 0 });
+          const usage = verifiedTokenUsage(result.usage);
+          await options.budget.record(actor, reservation, usage || { inputTokens: 0, outputTokens: 0 });
+          if (!usage) console.error('Marketing copy: AI_USAGE_UNRECONCILED');
         }
         return message;
       }, options.access.timeoutMs);

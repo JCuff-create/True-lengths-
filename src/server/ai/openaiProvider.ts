@@ -1,5 +1,6 @@
 import OpenAI from 'openai';
 import type { AiGenerate, AiGenerateRequest, AiGenerateResult } from './types';
+import { usageFromProviderCounts } from './usage';
 
 export function createOpenAiGenerate(apiKey: string, timeoutMs = 25000): AiGenerate {
   const client = new OpenAI({ apiKey, timeout: timeoutMs, maxRetries: 0 });
@@ -13,12 +14,14 @@ export function createOpenAiGenerate(apiKey: string, timeoutMs = 25000): AiGener
       store: false,
     }, { signal: request.signal });
     const text = typeof response.output_text === 'string' ? response.output_text : '';
+    const reasoningTokens = Number(response.usage?.output_tokens_details?.reasoning_tokens) || 0;
+    const reportedOutput = Number(response.usage?.output_tokens);
+    const outputTokens = Number.isSafeInteger(reportedOutput) && reportedOutput > 0
+      ? reportedOutput
+      : reasoningTokens;
     return {
       text,
-      usage: {
-        inputTokens: Number(response.usage?.input_tokens) || 0,
-        outputTokens: Number(response.usage?.output_tokens) || 0,
-      },
+      usage: usageFromProviderCounts(response.usage?.input_tokens, outputTokens),
     };
   };
 }
