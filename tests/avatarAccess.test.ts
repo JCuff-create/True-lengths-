@@ -1,10 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { canReadPrivateAvatar, privateAvatarPath, publicStylistAvatarPath } from '../src/server/avatarAccess';
+import { canReadPrivateAvatar, privateAvatarApiUrl, privateAvatarPath, publicStylistAvatarPath } from '../src/server/avatarAccess';
+import { isValidAvatarUrl, storedAvatarFromUpload } from '../src/lib/avatarUpload';
 
 test('private avatar paths stay off the public stylist prefix', () => {
   assert.equal(privateAvatarPath('user-1'), 'users/user-1/avatar');
   assert.equal(publicStylistAvatarPath('stylist-1'), 'public/stylists/stylist-1/avatar');
+});
+
+test('uploaded private avatar URLs stay relative and acceptable to profile saves', () => {
+  const previous = globalThis.window;
+  globalThis.window = { location: { origin: 'https://salon.example' } } as any;
+  try {
+    const uploaded = privateAvatarApiUrl(undefined, 'user-1', { APP_URL: 'https://salon.example' });
+    assert.equal(uploaded, '/api/avatars/user-1');
+    assert.equal(isValidAvatarUrl(uploaded), true);
+    assert.equal(storedAvatarFromUpload('https://salon.example/api/avatars/user-1'), '/api/avatars/user-1');
+    assert.equal(isValidAvatarUrl(storedAvatarFromUpload('https://salon.example/api/avatars/user-1')), true);
+    assert.equal(isValidAvatarUrl('https://salon.example/api/avatars/user-1'), false);
+  } finally {
+    globalThis.window = previous;
+  }
 });
 
 test('private avatars require an active same-salon owner or stylist, or the account holder', () => {

@@ -30,8 +30,12 @@ export const CustomerAIAssistant: React.FC = () => {
     'How often should I oil & wash knotless braids?',
     'Facial treatments for dark spots & hyperpigmentation?',
     'Scalp care for locs & protective styles?',
-    'How much are starter locs & retwists?',
-    'What heat protectant prevents heat damage?'
+        'How much are starter locs & retwists?',
+        'What heat protectant prevents heat damage?',
+        'What services and prices do you offer?',
+        'What are your hours?',
+        'How do I book an appointment?',
+        'When is my appointment?'
   ];
 
   const scrollToBottom = () => {

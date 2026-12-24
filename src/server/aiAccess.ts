@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Firestore } from 'firebase-admin/firestore';
 
 export const AI_MAX_OUTPUT_TOKENS = 1024;
+export const AI_MAX_CONFIGURED_OUTPUT_TOKENS = 4096;
 export const AI_MAX_CONTENT_BYTES = 18000;
 export const AI_MAX_SYSTEM_BYTES = 6000;
 export class AiAccessError extends Error {
@@ -80,7 +81,7 @@ export function createAiAccess(options: {
       return actor;
     },
     async reserve(actor, units, signal) {
-      if (!Number.isSafeInteger(units) || units < 1 || units > AI_MAX_CONTENT_BYTES + AI_MAX_SYSTEM_BYTES + AI_MAX_OUTPUT_TOKENS) {
+      if (!Number.isSafeInteger(units) || units < 1 || units > AI_MAX_CONTENT_BYTES + AI_MAX_SYSTEM_BYTES + AI_MAX_CONFIGURED_OUTPUT_TOKENS) {
         throw new AiAccessError(413, 'AI_INPUT_TOO_LARGE', 'This conversation is too long. Start a new chat.');
       }
       signal.throwIfAborted();
@@ -127,7 +128,7 @@ export function createAiAccess(options: {
       if (actor.role !== 'owner') throw new AiAccessError(403, 'AI_OWNER_REQUIRED', 'Owner access is required.');
       signal.throwIfAborted();
       const snapshot = await options.db.collection('appointments').where('salonId', '==', actor.salonId)
-        .select('status', 'price', 'serviceName', 'date').limit(1001).get();
+        .select('status', 'price', 'serviceName', 'date', 'customerId').limit(1001).get();
       signal.throwIfAborted();
       if (snapshot.size > 1000) throw new AiAccessError(503, 'AI_DATA_LIMIT', 'This salon has more appointment records than this analysis supports. Please contact support.');
       const records = snapshot.docs.map((doc) => doc.data());
@@ -139,11 +140,40 @@ export function createAiAccess(options: {
         const row = services.get(name) || { revenue: 0, count: 0 };
         row.revenue += price(record.price); row.count++; services.set(name, row);
       }
+      const latestVisit = new Map<string, string>();
+      for (const record of completed) {
+        if (typeof record.customerId !== 'string' || !record.customerId || typeof record.date !== 'string') continue;
+        const previous = latestVisit.get(record.customerId);
+        if (!previous || record.date > previous) latestVisit.set(record.customerId, record.date);
+      }
+      const cutoff = new Date(now() - 56 * 86400000).toISOString().slice(0, 10);
+      const inactiveClients = [...latestVisit.values()].filter((date) => date < cutoff).length;
+      const inventorySnap = await options.db.collection('inventory').where('salonId', '==', actor.salonId)
+        .select('name', 'stockCount', 'reorderLevel', 'status').limit(201).get();
+      signal.throwIfAborted();
+      const inventory = inventorySnap.docs.slice(0, 200).flatMap((doc) => {
+        const data = doc.data();
+        const name = typeof data.name === 'string' ? data.name.slice(0, 80) : '';
+        if (!name) return [];
+        return [{
+          name,
+          stockCount: typeof data.stockCount === 'number' && Number.isFinite(data.stockCount) ? data.stockCount : 0,
+          reorderLevel: typeof data.reorderLevel === 'number' && Number.isFinite(data.reorderLevel) ? data.reorderLevel : 0,
+          status: typeof data.status === 'string' ? data.status.slice(0, 32) : 'unknown',
+        }];
+      });
       return {
         source: 'Server Firestore query restricted to the verified owner salon',
         totalRevenue: completed.reduce((sum, record) => sum + price(record.price), 0), completedAppointments: completed.length,
         totalAppointments: records.filter((record) => ['completed', 'upcoming', 'in_progress'].includes(record.status)).length,
+        upcomingAppointments: records.filter((record) => record.status === 'upcoming').length,
         topServices: [...services.entries()].sort((a, b) => b[1].revenue - a[1].revenue).slice(0, 5).map(([name, row]) => ({ name, ...row })),
+        retention: { clientsWithCompletedVisits: latestVisit.size, inactiveClientsEightWeeks: inactiveClients },
+        inventory: {
+          itemCount: inventory.length,
+          lowStock: inventory.filter((item) => item.status === 'low_stock' || item.status === 'out_of_stock' || item.stockCount <= item.reorderLevel).slice(0, 20),
+        },
+        approvalRequired: 'Recommendations only. A signed-in owner must approve any price, inventory, appointment, or marketing change in the salon app.',
       };
     },
   };

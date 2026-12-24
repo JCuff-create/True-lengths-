@@ -1,8 +1,12 @@
 import express from 'express';
 import path from 'path';
 import { config as loadEnv } from 'dotenv';
-import { assistantConfiguration, createAssistantHandler } from './src/server/assistant';
-import { GoogleGenAI, type GenerateContentParameters } from '@google/genai';
+import { createAssistantHandler } from './src/server/assistant';
+import { aiRuntimeConfiguration } from './src/server/ai/config';
+import { resolveAiRuntime } from './src/server/ai/provider';
+import { createSalonKnowledge } from './src/server/ai/knowledge';
+import { createSalonResponseCache } from './src/server/ai/cache';
+import { createAiBudget } from './src/server/ai/budget';
 import { createServer as createViteServer } from 'vite';
 import { applicationDefault, getApps as getAdminApps, initializeApp as initializeAdminApp } from 'firebase-admin/app';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
@@ -314,21 +318,29 @@ app.post('/api/admin/stylists/permanent-remove', rateLimit('stylist-remove', 5),
 });
 
 // Both assistants use the same configured provider and error contract.
-const aiConfig = assistantConfiguration(process.env);
-const aiClient = aiConfig.apiKey ? new GoogleGenAI({
-  apiKey: aiConfig.apiKey,
-  httpOptions: { timeout: 25000, retryOptions: { attempts: 1 } },
-}) : null;
-const assistantOptions = {
-  model: aiConfig.model,
-  generate: aiClient ? (request: GenerateContentParameters) => aiClient.models.generateContent(request) : null,
-};
+const aiRuntimeConfig = aiRuntimeConfiguration(process.env);
 const aiAccess = createAiAccess({ db: adminDb, verifyToken: verifyIdToken, limits: aiLimits(process.env) });
-app.post('/api/ai/customer-assistant', createAssistantHandler('customer', { ...assistantOptions, access: aiAccess }));
-app.post('/api/ai/owner-assistant', createAssistantHandler('owner', { ...assistantOptions, access: aiAccess }));
-app.post('/api/marketing/copy', createMarketingCopyHandler({
-  access: aiAccess, ...assistantOptions,
-}));
+const aiKnowledge = createSalonKnowledge(adminDb);
+const aiCache = createSalonResponseCache(adminDb, aiRuntimeConfig.cacheTtlSeconds);
+const aiBudget = createAiBudget({ db: adminDb, config: aiRuntimeConfig });
+let assistantOptions = {
+  model: aiRuntimeConfig.provider === 'openai' ? aiRuntimeConfig.openaiModel : aiRuntimeConfig.geminiModel,
+  generate: null as Awaited<ReturnType<typeof resolveAiRuntime>>['active']['generate'],
+  access: aiAccess,
+  knowledge: aiKnowledge,
+  cache: aiCache,
+  budget: aiBudget,
+  reasoningEffort: aiRuntimeConfig.reasoningEffort,
+  maxOutputTokens: aiRuntimeConfig.maxOutputTokens,
+  maxInputTokens: aiRuntimeConfig.maxInputTokens,
+  maxHistoryMessages: aiRuntimeConfig.maxHistoryMessages,
+  runtime: aiRuntimeConfig,
+};
+app.post('/api/ai/customer-assistant', (req, res, next) => createAssistantHandler('customer', assistantOptions)(req, res, next));
+app.post('/api/ai/owner-assistant', (req, res, next) => createAssistantHandler('owner', assistantOptions)(req, res, next));
+app.post('/api/marketing/copy', (req, res, next) => createMarketingCopyHandler({
+  access: aiAccess, model: assistantOptions.model, generate: assistantOptions.generate, budget: aiBudget, runtime: aiRuntimeConfig, maxOutputTokens: assistantOptions.maxOutputTokens,
+})(req, res, next));
 
 // Healthcheck API
 app.get('/api/health', (req, res) => {
@@ -337,6 +349,16 @@ app.get('/api/health', (req, res) => {
 
 // Vite Middleware for development / static server for production
 async function startServer() {
+  try {
+    const resolved = await resolveAiRuntime(aiRuntimeConfig);
+    assistantOptions = {
+      ...assistantOptions,
+      model: resolved.active.model,
+      generate: resolved.active.generate,
+    };
+  } catch {
+    console.error('AI provider: AI_NOT_CONFIGURED');
+  }
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },

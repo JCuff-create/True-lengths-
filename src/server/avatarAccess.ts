@@ -28,13 +28,7 @@ export function storageMediaUrl(bucket: string, objectPath: string, emulatorHost
   return `https://firebasestorage.googleapis.com/v0/b/${bucket}/o/${encoded}?alt=media`;
 }
 
-const TRUSTED_ORIGIN = /^https?:\/\/[A-Za-z0-9.-]+(?::\d+)?$/;
-
-export function privateAvatarApiUrl(_req: Request | undefined, uid: string, env: Record<string, string | undefined> = process.env) {
-  const configured = String(env.APP_URL || '').trim().replace(/\/$/, '');
-  if (configured && TRUSTED_ORIGIN.test(configured) && configured !== 'http://MY_APP_URL' && configured !== 'https://MY_APP_URL') {
-    return `${configured}/api/avatars/${uid}`;
-  }
+export function privateAvatarApiUrl(_req?: Request, uid = '', _env: Record<string, string | undefined> = process.env) {
   return `/api/avatars/${uid}`;
 }
 

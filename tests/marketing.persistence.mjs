@@ -80,8 +80,8 @@ export async function runMarketingChecks(testEnv, check) {
       assert.equal(response.status, 200);
       assert.deepEqual(await response.json(), { message: 'Explore our services and book your next visit.' });
       assert.equal(copyRequests[0].model, 'fixture-model');
-      assert.deepEqual(JSON.parse(copyRequests[0].contents), { audience: 'All Customers', channel: 'sms', campaignGoal: 'Book a visit' });
-      assert(copyRequests[0].config.systemInstruction.includes('Do not invent discounts'));
+      assert.deepEqual(JSON.parse(copyRequests[0].input[0].text), { audience: 'All Customers', channel: 'sms', campaignGoal: 'Book a visit' });
+      assert(copyRequests[0].instructions.includes('Do not invent discounts'));
       assert.equal((await getDocs(inbox)).size, 0);
     });
     await check('marketing copy failures report useful errors without leaking provider messages', async () => {

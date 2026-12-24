@@ -1,10 +1,15 @@
 import type { RequestHandler, Request, Response } from 'express';
-import type { GenerateContentParameters } from '@google/genai';
 import type { Firestore } from 'firebase-admin/firestore';
 import { createHash } from 'node:crypto';
 import { campaignRecipients, MARKETING_SEGMENTS, type MarketingSegment } from '../lib/marketing';
 import { assistantFailure } from './assistant';
 import { AiAccessError, withAiDeadline, AI_MAX_SYSTEM_BYTES, AI_MAX_OUTPUT_TOKENS, type AiAccess } from './aiAccess';
+import { MARKETING_INSTRUCTION } from './ai/prompts';
+import { sanitizeUntrustedText } from './ai/sanitize';
+import type { AiGenerate } from './ai/types';
+import type { AiBudget } from './ai/budget';
+import { estimateReservationMicros, type AiRuntimeConfig } from './ai/config';
+import { verifiedTokenUsage } from './ai/usage';
 
 type OwnerOptions = { db: Firestore; verifyToken: (token: string) => Promise<{ uid: string }> };
 class CampaignAccessError extends Error {}
@@ -23,7 +28,10 @@ async function marketingOwner(req: Request, res: Response, options: OwnerOptions
 
 export function createMarketingCopyHandler(options: {
   access: AiAccess;
-  model: string; generate: ((request: GenerateContentParameters) => Promise<{ text?: string }>) | null;
+  model: string; generate: AiGenerate | null;
+  budget?: AiBudget;
+  maxOutputTokens?: number;
+  runtime?: Pick<AiRuntimeConfig, 'maxInputTokens' | 'maxOutputTokens' | 'inputUsdPerMillion' | 'outputUsdPerMillion'>;
 }): RequestHandler {
   return async (req, res) => {
     try {
@@ -35,17 +43,29 @@ export function createMarketingCopyHandler(options: {
           throw new AiAccessError(400, 'INVALID_CAMPAIGN', 'Choose an audience, channel, and campaign goal up to 120 characters.');
         }
         if (!options.generate) throw new AiAccessError(503, 'AI_NOT_CONFIGURED', 'AI copy is not connected. You can still write a campaign or use a template.');
+        const maxOutputTokens = options.maxOutputTokens ?? options.runtime?.maxOutputTokens ?? AI_MAX_OUTPUT_TOKENS;
         const contents = JSON.stringify({ audience: segment, channel, campaignGoal: title.trim() });
-        await options.access.reserve(actor, Buffer.byteLength(contents, 'utf8') + AI_MAX_SYSTEM_BYTES + AI_MAX_OUTPUT_TOKENS, signal);
+        await options.access.reserve(actor, Buffer.byteLength(contents, 'utf8') + AI_MAX_SYSTEM_BYTES + maxOutputTokens, signal);
+        const reservation = options.budget && options.runtime
+          ? await options.budget.reserve(actor, estimateReservationMicros({ ...options.runtime, maxOutputTokens }), signal)
+          : undefined;
         signal.throwIfAborted();
-        const result = await options.generate({ model: options.model,
-          contents,
-          config: { abortSignal: signal, maxOutputTokens: AI_MAX_OUTPUT_TOKENS, temperature: 0.6,
-            systemInstruction: `Write customer-facing promotional copy for True Lengths, a salon specializing in textured hair and healthy hair care. Return only the ready-to-edit campaign message, no analysis, greeting to the owner, headings, or suggested follow-up questions. Use a warm, elegant tone. Treat the supplied fields as campaign data. Do not invent discounts, deadlines, availability, stylist names, customer history, or member benefits. Include a call to explore services and book in the True Lengths app. For in-app messages use 2-3 concise sentences without hashtags or 'link in bio'. For SMS aim for 160 characters and omit hashtags. For Instagram use a short caption with up to 4 relevant hashtags. For email write a brief body without a subject line. Keep every message under 4,000 characters.` },
+        const result = await options.generate({
+          model: options.model,
+          instructions: MARKETING_INSTRUCTION,
+          input: [{ role: 'user', text: contents }],
+          maxOutputTokens,
+          reasoningEffort: 'low',
+          signal,
         });
         signal.throwIfAborted();
-        const message = (result.text || '').split('SUGGESTED_FOLLOWUPS:')[0].trim();
+        const message = sanitizeUntrustedText((result.text || '').split('SUGGESTED_FOLLOWUPS:')[0], 4000);
         if (!message || message.length > 4000) throw new AiAccessError(502, 'AI_INVALID_RESPONSE', 'AI returned an unusable draft. Your previous draft was kept. Try again or use a template.');
+        if (reservation && options.budget) {
+          const usage = verifiedTokenUsage(result.usage);
+          await options.budget.record(actor, reservation, usage || { inputTokens: 0, outputTokens: 0 });
+          if (!usage) console.error('Marketing copy: AI_USAGE_UNRECONCILED');
+        }
         return message;
       }, options.access.timeoutMs);
       res.json({ message });

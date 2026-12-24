@@ -546,6 +546,25 @@ async function main() {
 
   // ---- Active owner ----
   const owner = () => authedDb('owner1', 'truelengths@comcast.net');
+  await check('owner cannot publish a private avatar reference on a public stylist card', async () => {
+    const card = doc(owner(), 'publicStylists/stylist1');
+    await assertFails(updateDoc(card, {
+      avatar: 'https://firebasestorage.googleapis.com/v0/b/bucket/o/users%2Fstylist1%2Favatar?alt=media&token=fixture-token',
+    }));
+    await assertFails(updateDoc(card, { avatar: '/api/avatars/stylist1' }));
+    await assertFails(updateDoc(card, {
+      avatar: 'https://firebasestorage.googleapis.com/v0/b/bucket/o/public%2Fstylists%2Fstylist1%2Favatar?alt=media&token=fixture-token',
+    }));
+    await assertSucceeds(updateDoc(card, { avatar: 'https://images.unsplash.com/photo-public-card' }));
+    await assertSucceeds(updateDoc(card, {
+      avatar: 'https://firebasestorage.googleapis.com/v0/b/bucket/o/public%2Fstylists%2Fstylist1%2Favatar?alt=media',
+    }));
+    await assertSucceeds(updateDoc(card, { avatar: '' }));
+    const stored = await assertSucceeds(getDoc(doc(unauthDb(), 'publicStylists/stylist1')));
+    assert.equal(stored.data()?.avatar, '');
+    assert.equal(JSON.stringify(stored.data()).includes('token='), false);
+    assert.equal(JSON.stringify(stored.data()).includes('/api/avatars/'), false);
+  });
   await check('owner reads all user profiles', async () => {
     await assertSucceeds(getDoc(doc(owner(), 'users/customer1')));
     await assertSucceeds(getDoc(doc(owner(), 'users/stylist1')));

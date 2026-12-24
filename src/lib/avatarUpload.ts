@@ -29,6 +29,26 @@ export function isValidAvatarUrl(value: string): boolean {
   return isPrivateAvatarReference(value) || UNSPLASH_AVATAR.test(value) || PUBLIC_STYLIST_AVATAR.test(value);
 }
 
+export function storedAvatarFromUpload(value: unknown): string {
+  const avatar = typeof value === 'string' ? value.trim() : '';
+  if (!avatar) return '';
+  if (isValidAvatarUrl(avatar)) {
+    return isPrivateAvatarReference(avatar) ? avatar.split('?')[0] : avatar;
+  }
+
+  try {
+    const origin = globalThis.window?.location?.origin;
+    if (!origin) return avatar;
+    const parsed = new URL(avatar, origin);
+    if (parsed.origin !== origin || parsed.username || parsed.password || parsed.hash) return avatar;
+    if (parsed.search && !/^\?v=\d+$/.test(parsed.search)) return avatar;
+    if (/^\/api\/avatars\/[A-Za-z0-9_-]{1,128}$/.test(parsed.pathname)) return parsed.pathname;
+  } catch {
+    return avatar;
+  }
+  return avatar;
+}
+
 export async function uploadAvatar(uid: string, file: File): Promise<string> {
   const validationError = validateAvatarFile(file);
   if (validationError) throw new Error(validationError);
@@ -49,11 +69,10 @@ export async function uploadAvatar(uid: string, file: File): Promise<string> {
   if (!response.ok) {
     throw new Error(result.error || 'Profile picture upload failed. Please retry.');
   }
-  if (!isValidAvatarUrl(result.avatar)) {
+  const avatar = storedAvatarFromUpload(result.avatar);
+  if (!avatar || !isValidAvatarUrl(avatar)) {
     throw new Error('The profile picture uploaded, but no valid image URL was returned.');
   }
 
-  if (isPrivateAvatarReference(result.avatar)) return result.avatar;
-  const separator = result.avatar.includes('?') ? '&' : '?';
-  return `${result.avatar}${separator}v=${Date.now()}`;
+  return avatar;
 }
