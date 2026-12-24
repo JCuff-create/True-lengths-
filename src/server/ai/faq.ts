@@ -8,6 +8,7 @@ const SUGGESTIONS = {
 };
 
 const COMPLEX_OR_ADVICE = /\b(care|caring|moistur\w*|hydrat\w*|routine|humidity|protectant|prep|prepare|preparing|recommend\w*|advice|overnight|wash|oil|locs care|fit|fits|which salon service|how should|how can i protect|between appointments)\b/;
+const SECOND_QUESTION = /\b(and|also|plus)\s+(how|what|when|which|where|who|why)\b/;
 
 function normalize(prompt: string) {
   return prompt.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -45,31 +46,38 @@ function listAppointments(knowledge: CustomerKnowledge) {
   return knowledge.appointments.map((item) => `${item.date} ${item.time}: ${item.serviceName} with ${item.stylistName || 'your stylist'} (${item.status || 'status unavailable'})`).join('; ');
 }
 
+function matchedFaqIntents(text: string): FaqIntent[] {
+  const intents: FaqIntent[] = [];
+  const appointmentLookup = /\b(when is my (next )?appointment|what (are|is) my (upcoming )?(appointments?|bookings?)|show( me)? my (upcoming )?(appointments?|bookings?)|do i have (an |any )?(upcoming )?(appointments?|bookings?)|my upcoming appointments?)\b/.test(text)
+    || /^(when is my appointment|what are my appointments|my appointments)$/.test(text);
+  if (appointmentLookup) intents.push('appointments');
+
+  const catalog = /\b(what services( and prices)?( do you (offer|have))?|services and prices|service menu|price list|what are your prices|how much (is|are|does|do)|what do you (offer|charge)|how much are)\b/.test(text);
+  if (catalog) intents.push('catalog');
+
+  const hours = /\b(what are your hours|what are the hours|when are you open|when do you (open|close)|what time do you (open|close)|opening hours|business hours|salon hours|prices and hours|hours and prices)\b/.test(text);
+  if (hours) intents.push('hours');
+
+  const stylists = /\b(which stylists?( should i book)?|who are (your |the )?stylists?|list (your |the )?stylists?|published stylists?|who can i book)\b/.test(text);
+  if (stylists) intents.push('stylists');
+
+  const booking = /\b(how do i book|how can i book|how to book|how do i schedule|booking instructions|how do i make an appointment)\b/.test(text);
+  if (booking) intents.push('booking');
+
+  const navigation = /\b(where (is|are|can i (see|find)|do i find) (my |the )?(loyalty|gallery|home|book|assistant|appointments?|account)|where can i see my appointments|how do i (open|find) (loyalty|gallery|home|book|assistant)|navigate to (loyalty|gallery|home|book))\b/.test(text);
+  if (navigation) intents.push('navigation');
+
+  return intents;
+}
+
 export function classifyCustomerFaqIntent(prompt: string): FaqIntent | null {
   const text = normalize(prompt);
   if (!text) return null;
-  if (COMPLEX_OR_ADVICE.test(text) && !/\b(how much|price|prices|pricing)\b/.test(text)) return null;
-
-  const appointmentLookup = /\b(when is my (next )?appointment|what (are|is) my (upcoming )?(appointments?|bookings?)|show( me)? my (upcoming )?(appointments?|bookings?)|do i have (an |any )?(upcoming )?(appointments?|bookings?)|my upcoming appointments?)\b/.test(text)
-    || /^(when is my appointment|what are my appointments|my appointments)$/.test(text);
-  if (appointmentLookup) return 'appointments';
-
-  const catalog = /\b(what services( and prices)?( do you (offer|have))?|services and prices|service menu|price list|what are your prices|how much (is|are|does|do)|what do you (offer|charge)|how much are)\b/.test(text);
-  if (catalog) return 'catalog';
-
-  const hours = /\b(what are your hours|what are the hours|when are you open|when do you (open|close)|what time do you (open|close)|opening hours|business hours|salon hours)\b/.test(text);
-  if (hours) return 'hours';
-
-  const stylists = /\b(which stylists?( should i book)?|who are (your |the )?stylists?|list (your |the )?stylists?|published stylists?|who can i book)\b/.test(text);
-  if (stylists) return 'stylists';
-
-  const booking = /\b(how do i book|how can i book|how to book|how do i schedule|booking instructions|how do i make an appointment)\b/.test(text);
-  if (booking) return 'booking';
-
-  const navigation = /\b(where (is|are|can i (see|find)|do i find) (my |the )?(loyalty|gallery|home|book|assistant|appointments?|account)|where can i see my appointments|how do i (open|find) (loyalty|gallery|home|book|assistant)|navigate to (loyalty|gallery|home|book))\b/.test(text);
-  if (navigation) return 'navigation';
-
-  return null;
+  // Deterministic FAQ answers are reserved for clear, single-intent questions.
+  // Advice, mixed salon topics, and pricing combined with care instructions go to the provider.
+  if (COMPLEX_OR_ADVICE.test(text) || SECOND_QUESTION.test(text)) return null;
+  const intents = matchedFaqIntents(text);
+  return intents.length === 1 ? intents[0] : null;
 }
 
 export function answerCustomerFaq(prompt: string, knowledge: CustomerKnowledge): FaqReply | null {

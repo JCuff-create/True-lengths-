@@ -12,7 +12,7 @@ The integration is salon-scoped so the same server modules can serve hair salons
 4. Restart the server after changing the key, provider, or model. Process-injected settings take precedence over `.env.local`, then `.env`.
 5. Sign in and ask each chat a question and a contextual follow-up. Both chats send a Firebase ID token. Only active owners may use the owner advisor or Marketing copy generation.
 
-Straightforward customer questions about services, prices, hours, booking, published stylists, navigation, and the signed-in customer's own appointments are answered from verified salon data without a paid model call. Ambiguous, advisory, hair-care, appointment-preparation, and service-fit questions go to the configured provider. Salon-wide cache stores only verified public FAQ replies. Personalized model responses are never shared across customers.
+Clear, single-intent customer questions about services, prices, hours, booking, published stylists, navigation, and the signed-in customer's own appointments are answered from verified salon data without a paid model call. Mixed-intent questions, including pricing combined with hair-care advice, go to the configured provider with the verified catalog in context. Ambiguous, advisory, hair-care, appointment-preparation, and service-fit questions also go to the provider. If the provider is unavailable, only those clear single-intent FAQ answers remain available. Salon-wide cache stores only verified public FAQ replies. Personalized model responses are never shared across customers.
 
 The owner advisor loads salon-scoped aggregates: appointment revenue, upcoming counts, retention counts, and low-stock inventory names and quantities. Browser-supplied metrics and salon identifiers are ignored. It does not load customer names, contact details, client lists, supplier credentials, or purchasing URLs. Recommendations cannot change business records; an owner must approve any change in the salon app.
 
@@ -76,3 +76,5 @@ Generated text is treated as untrusted: markup is stripped and the chat UI rende
 ## Checks
 
 Run `npm run lint`, `npm run test:ai`, `npm run test:ai:rules`, `npm run test:rules`, and `npm run build`. These tests use mocked providers and local emulators. They do not call paid OpenAI or Gemini services and do not validate live credentials.
+
+A limited live check is available as `node --import tsx scripts/openai-live-check.mjs --dry-run`. Paid requests stay blocked unless `ALLOW_LIVE_OPENAI_TEST=1` is set after explicit authorization. Use a dedicated key, synthetic prompts, and a small spending allowance.

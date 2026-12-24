@@ -66,6 +66,7 @@ test('FAQ answers verified prices, hours, booking, stylists, navigation and the 
   assert.equal(answerCustomerFaq('How should I moisturize 4C hair overnight?', knowledge), null);
   assert.equal(answerCustomerFaq('Which salon service fits my needs?', knowledge), null);
   assert.equal(answerCustomerFaq('How can I prepare for my appointment?', knowledge), null);
+  assert.equal(answerCustomerFaq('How much does it cost to care for 4C hair after a silk press?', knowledge), null);
 });
 
 test('default monthly budgets keep the $100 global cap and a $5 salon pilot cap', () => {
@@ -163,6 +164,40 @@ test('customer FAQ remains available when the provider is missing', async () => 
     });
     assert.equal(fallback.status, 503);
     assert.equal((await fallback.json()).error.code, 'AI_NOT_CONFIGURED');
+  });
+});
+
+test('mixed pricing and hair-care questions call the provider with verified catalog prices', async () => {
+  let captured: { instructions?: string } | undefined;
+  await withCustomerApi(async (request) => {
+    captured = request as { instructions?: string };
+    return { text: 'A silk press is listed at the verified catalog price. Keep the finish wrapped overnight and avoid heavy oils.', usage: { inputTokens: 40, outputTokens: 24 } };
+  }, async (base) => {
+    const response = await fetch(`${base}/api/ai/customer-assistant`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'How much does it cost to care for 4C hair after a silk press?' }),
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.match(body.text, /verified catalog price/);
+    assert.equal(String(body.text).includes('verified services and prices'), false);
+    assert.match(String(captured?.instructions || ''), /"price":75/);
+    assert.match(String(captured?.instructions || ''), /Never invent appointment availability, prices/);
+  }, async () => {});
+});
+
+test('mixed-intent questions do not fall back to a catalog FAQ when the provider is missing', async () => {
+  await withCustomerApi(null, async (base) => {
+    const response = await fetch(`${base}/api/ai/customer-assistant`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'How much does it cost to prepare for my appointment?' }),
+    });
+    assert.equal(response.status, 503);
+    const body = await response.json();
+    assert.equal(body.error.code, 'AI_NOT_CONFIGURED');
+    assert.equal(JSON.stringify(body).includes('verified services and prices'), false);
   });
 });
 

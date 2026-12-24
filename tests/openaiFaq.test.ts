@@ -39,3 +39,18 @@ test('ambiguous hair-care, prep, navigation-like product, and service-fit questi
     assert.equal(answerCustomerFaq(prompt, knowledge), null, prompt);
   }
 });
+
+test('mixed-intent questions, including pricing combined with hair-care advice, go to the provider', () => {
+  for (const prompt of [
+    'How much does it cost to care for 4C hair after a silk press?',
+    'How much does it cost to prepare for my appointment?',
+    'How much is a silk press and how should I care for it afterward?',
+    'What are your prices and how do I book an appointment?',
+    'How much is a silk press and what are your hours?',
+    'What are your prices and hours?',
+    'Which stylist should I book and how much is a silk press?',
+  ]) {
+    assert.equal(classifyCustomerFaqIntent(prompt), null, prompt);
+    assert.equal(answerCustomerFaq(prompt, knowledge), null, prompt);
+  }
+});

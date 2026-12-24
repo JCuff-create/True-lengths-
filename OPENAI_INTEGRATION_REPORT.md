@@ -7,26 +7,38 @@
 | Feature branch | `feature/openai-chatbot` |
 | Worktree | `/Users/javencuff/Developer/true-lengths-openai-chatbot` |
 | Verified application baseline | `64897241f1508d3ca115bedd60fa6b7c271b33e8` |
-| Baseline subject | Stop the public directory from publishing private avatar URLs. |
 | Independent review commit | `38a2196339ae2c9f821620c97bdc406e2d3d0d7f` |
 | Independent review reference | `OPENAI_INDEPENDENT_VERIFICATION.md` |
+| Final verification commit | `2220cc77fc9cfc45b11227561d85294afcb46acb` |
+| Final verification reference | `OPENAI_FINAL_VERIFICATION.md` |
 | Implementation commit SHA | `902b97a684f6fd01dcdc3e862555a30c704272a8` |
 | Reliability commit SHA | `2259bddeaa17a310c30a72c8a085c95f97ed8110` |
 | Remediation commit SHA | `2fa1b6b81f70fcd2097f076b96156642df21ce15` |
+| FAQ mixed-intent commit SHA | recorded below after this change is committed |
 | Review target | tip of `feature/openai-chatbot` |
 
-The current checkout at `/Users/javencuff/Developer/True-lengths-` remained on `chore/overnight-hardening-20261215` with its uncommitted work untouched. The pending `security/public-directory-avatar` worktree was not modified. This branch now includes the relative private-avatar URL contract and keeps the approved public-directory avatar filter from `6489724`.
+The current checkout at `/Users/javencuff/Developer/True-lengths-` remained on `chore/overnight-hardening-20261215` with its uncommitted work untouched. The pending `security/public-directory-avatar` worktree was not modified. Port 3000 remained owned by the scalability worktree.
 
-Nothing was merged to `main`. Nothing was deployed. Production data, IAM, branch protection, gift-card purchasing, and API billing were not changed. Spending limits were not raised automatically.
+Nothing was merged to `main`. Nothing was deployed. Production data, IAM, branch protection, gift-card purchasing, and API billing were not changed. Spending limits were not raised automatically. No paid OpenAI request was made.
 
-## Remediation of independent review findings
+## FAQ mixed-intent correction
 
-- Shared caching of personalized AI replies is disabled. Salon-wide cache stores only verified public FAQ answers.
-- FAQ routing uses precise intent classification. Hair-care, appointment preparation, product, and service-fit questions go to the configured provider.
+Independent verification of `2220cc7` found that price wording skipped the complex-intent gate. Questions such as `How much does it cost to care for 4C hair after a silk press?` were answered as catalog FAQs.
+
+This change:
+
+- Restricts deterministic FAQ answers to clear, single-intent questions.
+- Sends mixed-intent questions, including pricing combined with hair-care advice, to the configured provider.
+- Keeps verified catalog prices in the provider context for those mixed questions.
+- Leaves clear FAQ answers available when OpenAI is missing or failing.
+- Does not fall back to a catalog dump for mixed-intent questions when the provider is unavailable.
+
+## Previously preserved corrections
+
+- Shared caching of personalized AI replies remains disabled. Salon-wide cache stores only verified public FAQ answers.
 - Missing or zero provider usage keeps the monthly reservation and is not recorded as confirmed zero-cost consumption.
 - Marketing copy honors `AI_MAX_OUTPUT_TOKENS`.
-- Monthly budgets are separate for user, salon, and application. Defaults: `$1` user, `$5` salon, `$100` application. Global alerts log at 50%, 75%, and 90%.
-- Non-FAQ customer provider failures now return the mapped error contract. Straightforward FAQ answers remain available without a paid call.
+- Monthly budgets remain `$1` user, `$5` salon, and `$100` application, with 50/75/90 alerts.
 - Private avatar uploads store relative `/api/avatars/{uid}` paths. Public directory filtering still drops private avatar URLs.
 
 ## Implemented functionality
@@ -35,9 +47,8 @@ Nothing was merged to `main`. Nothing was deployed. Production data, IAM, branch
 - Default runtime: `AI_PROVIDER=openai`, `OPENAI_MODEL=gpt-6-luna`, `OPENAI_REASONING_EFFORT=low`, `store: false`.
 - Gemini remains an optional provider behind the same generate interface. Paid fallback occurs only when `AI_FALLBACK_PROVIDER` is set.
 - Existing `/api/ai/customer-assistant`, `/api/ai/owner-assistant`, and `/api/marketing/copy` contracts stay in place.
-- Customer assistant answers straightforward services, prices, hours, booking instructions, published stylists, navigation, and the signed-in customer's own appointments from verified salon data.
 - Owner assistant keeps appointment and revenue summaries and adds salon-scoped retention counts, upcoming appointment counts, and low-stock inventory aggregates.
-- Business-changing actions are not available as tools. Owner prompts state that a human must approve any change in the app.
+- Business-changing actions are not available as tools.
 - Optional Secret Manager resource names can supply a key when the environment variable is empty.
 
 ## Architecture overview
@@ -46,9 +57,9 @@ Nothing was merged to `main`. Nothing was deployed. Production data, IAM, branch
 Browser chat UI
   -> Express /api/ai/*  (Firebase ID token, revocation check)
     -> authorize active profile + explicit salonId
-    -> precise customer FAQ from verified Firestore catalog
+    -> single-intent customer FAQ from verified Firestore catalog
     -> otherwise reserve request quota + user/salon/app monthly spend
-    -> load minimized role context
+    -> load minimized role context, including verified prices
     -> provider interface
          openai: Responses API, gpt-6-luna, low reasoning
          gemini: existing Generate Content API, only if selected
@@ -56,36 +67,18 @@ Browser chat UI
     -> record verified tokens and estimated cost, or keep the reservation
 ```
 
-## Files changed in this remediation
+## Files changed in this FAQ correction
 
-- `.env.example`
 - `.github/workflows/ci.yml`
+- `.github/workflows/security.yml`
 - `docs/ai-assistants.md`
-- `package.json`
-- `server.ts`
-- `src/lib/avatarUpload.ts`
-- `src/server/ai/budget.ts`
-- `src/server/ai/cache.ts`
-- `src/server/ai/config.ts`
 - `src/server/ai/faq.ts`
-- `src/server/ai/geminiProvider.ts`
-- `src/server/ai/openaiProvider.ts`
-- `src/server/ai/usage.ts`
-- `src/server/assistant.ts`
-- `src/server/avatarAccess.ts`
-- `src/server/marketing.ts`
-- `tests/assistantClient.test.ts`
-- `tests/avatarAccess.test.ts`
-- `tests/avatarUpload.test.ts`
-- `tests/independentRemediation.test.ts`
-- `tests/openaiBudget.emulator.mjs`
-- `tests/openaiBudget.test.ts`
 - `tests/openaiChatbot.test.ts`
 - `tests/openaiFaq.test.ts`
-- `tests/openaiPrivacy.test.ts`
-- `tests/openaiUsage.test.ts`
-- `tests/secondIndependentAudit.unit.test.ts`
+- `scripts/openai-live-check.mjs`
 - `OPENAI_INTEGRATION_REPORT.md`
+
+Hosted CI and security workflows now also run on `feature/**` pushes.
 
 ## Test results
 
@@ -94,13 +87,15 @@ Live OpenAI credentials were not used. No successful live API test is claimed. T
 | Check | Result |
 | --- | --- |
 | `npm run lint` | Pass |
-| `npm run test:ai` | Pass, 54 tests |
+| `npm run test:ai` | Pass, 57 tests |
 | `npm run test:ai:rules` | Pass, 15 AI security emulator checks plus concurrent monthly budget enforcement |
 | `npm run test:marketing` | Pass, 7 tests |
 | `npm run test:inventory` / `test:inventory-restock` | Pass, 7 + 7 |
 | `npm run test:loyalty` | Pass, 4 tests |
 | `npm run test:security` | Pass, 71 tests |
 | Independent audit unit tests | Pass, 44 tests |
+| `npm run test:avatar` | Pass, 8 tests |
+| `npm run test:stylist-directory` | Pass, 3 tests |
 | `npm run test:secrets` | Pass |
 | `npm run test:rules` | Pass, 168 + 8 + 13 + 7 + 2 |
 | `npm run test:storage` | Pass, 4 tests |
@@ -111,8 +106,30 @@ Live OpenAI credentials were not used. No successful live API test is claimed. T
 | `npm run test:fifth-audit-api` | Pass, 9 tests |
 | `npm run audit:prod` | Pass, 0 high vulnerabilities |
 | `npm run build` | Pass. Existing warning: main JS chunk about 1,262 kB |
+| `node --import tsx scripts/openai-live-check.mjs --dry-run` | Pass. Provider `openai`, model `gpt-6-luna`, no paid request |
+| Unauthorized live check | Blocked with exit code 2 |
 
-New regression coverage includes synthetic cross-customer privacy checks, FAQ intent routing, omitted-usage reservation retention, marketing output limits, per-user budget rejection, and global 50/75/90 alerts.
+New regression coverage includes mixed pricing plus hair-care questions, mixed salon-topic questions, provider grounding with verified `$75` catalog context, and refusal to answer those mixed questions with a catalog FAQ when the provider is missing.
+
+## Live OpenAI preparation
+
+Configuration verified without a paid call:
+
+- Default provider: `openai`
+- Default model: `gpt-6-luna`
+- Reasoning effort: `low`
+- Responses API `store: false`
+- Default caps: `$1` / `$5` / `$100`
+- Default reservation ceiling: `1424` micros
+- No `OPENAI_API_KEY` was present in this worktree environment
+
+Prepared command, blocked until authorization:
+
+```text
+ALLOW_LIVE_OPENAI_TEST=1 OPENAI_API_KEY=... node --import tsx scripts/openai-live-check.mjs
+```
+
+The live check uses synthetic salon context only. It records verified token usage, estimated cost, and whether a missing-usage reservation is kept. Use a dedicated key and a small spending allowance.
 
 ## Security and privacy considerations
 
@@ -121,15 +138,12 @@ New regression coverage includes synthetic cross-customer privacy checks, FAQ in
 - `aiUsage` and `aiResponseCache` stay inaccessible to clients.
 - Personalized AI replies are not cached. Appointment FAQ answers are not cached.
 - Customer model context includes catalog facts and published stylists. The caller's own appointments are included only when the question is about an appointment, booking, or visit.
-- Owner context is aggregated. Customer identifiers are used only on the server to count inactive clients.
-- Responses API `store` is false. OpenAI may still retain abuse-monitoring logs for up to 30 days unless Zero Data Retention or Modified Abuse Monitoring is approved.
+- Owner context is aggregated.
 - Model output is sanitized and rendered as text.
 - Gift-card purchasing remains disabled.
 - Private avatar URLs stay relative. Public directory responses still omit private avatar paths and download tokens.
 
 ## Spending configuration
-
-The OpenAI account allowance is treated as `$100` per month. The application does not raise limits automatically.
 
 | Scope | Default | Environment variable |
 | --- | --- | --- |
@@ -137,56 +151,39 @@ The OpenAI account allowance is treated as `$100` per month. The application doe
 | Per salon | `$5` / month | `AI_SALON_MONTHLY_SPEND_CENTS=500` |
 | Application | `$100` / month | `AI_APP_MONTHLY_SPEND_CENTS=10000` |
 
-Commercial limits remain configurable through those variables. Raising them requires an explicit configuration change.
-
-GPT-6 Luna pricing used for estimates: `$0.10` / 1M input tokens and `$0.50` / 1M output tokens. A typical paid call of 1,500 input and 300 output tokens is about `$0.0003`. The default reservation ceiling is `$0.001424`.
-
-| Salons | Typical monthly model cost at 400 paid calls/salon | Cost if each salon reaches the `$5` cap |
-| --- | --- | --- |
-| 1 | about `$0.12` | `$5` |
-| 10 | about `$1.20` | `$50` |
-| 50 | about `$6` | `$250`, throttled by the `$100` global cap |
-| 100 | about `$12` | `$500`, throttled by the `$100` global cap |
-
-The `$5` salon cap is the single-salon pilot ceiling. The `$100` global cap remains the application ceiling. These figures exclude Firestore, Cloud Run, and tax.
+GPT-6 Luna pricing used for estimates: `$0.10` / 1M input tokens and `$0.50` / 1M output tokens.
 
 ## Required API configuration
 
 1. Create an OpenAI API key with access to `gpt-6-luna`.
 2. Set server-side `AI_PROVIDER=openai`, `OPENAI_MODEL=gpt-6-luna`, and `OPENAI_API_KEY`, or bind the key from Secret Manager into that environment variable.
 3. Allow HTTPS egress to `api.openai.com`.
-4. Optionally set `OPENAI_API_KEY_SECRET` to a Secret Manager resource if the process should fetch the key at startup. The runtime service account would then need `secretmanager.versions.access`. That IAM grant was not made in this branch.
+4. Optionally set `OPENAI_API_KEY_SECRET` to a Secret Manager resource if the process should fetch the key at startup. That IAM grant was not made in this branch.
 5. Restart the Cloud Run service after configuration. Do not put the key in a `VITE_` variable.
 6. Keep `AI_FALLBACK_PROVIDER` empty unless a paid Gemini fallback is explicitly approved.
-7. Keep the `$100` application cap unless a later explicit configuration change is approved. Do not raise it automatically.
-
-A configured key is not proof that OpenAI accepted it. Live verification still requires an isolated staging call.
+7. Keep the `$100` application cap unless a later explicit configuration change is approved.
 
 ## Remaining blockers
 
-- No live OpenAI request was made in this session.
+- No live OpenAI request was made. Paid verification still needs explicit authorization, a dedicated key, and a small testing allowance.
 - Production still needs a securely configured `OPENAI_API_KEY` or Secret Manager binding.
-- Authenticated chat UI was not exercised because no local Firebase session was available.
-- Hosted CI has not run on `feature/openai-chatbot` because the branch was not pushed.
-- `$5` per salon and `$1` per user are pilot defaults. A later multi-salon commercial rollout needs an explicit limit review; this branch does not raise them.
+- Hosted CI has not run on this tip because the branch was not pushed in this session.
+- `$5` per salon and `$1` per user remain pilot defaults.
 
 ## Deployment and rollback plan
 
 Deployment, when separately approved:
 
-1. Independently review this remediated branch.
-2. Configure the OpenAI key and confirm the `$1` / `$5` / `$100` monthly caps on the target Cloud Run service.
-3. Deploy the new revision with the existing named Firestore database and rules. New collections `aiResponseCache` and monthly `aiUsage` spend documents are server-only.
-4. Verify signed-out chat returns 401, a customer FAQ returns verified catalog data, a hair-care question reaches the model, two customers cannot share a personalized reply, and an owner summary uses salon-scoped aggregates.
-5. Confirm omitted provider usage leaves the reservation in place, and that global alerts log at 50%, 75%, and 90% without raising caps.
-6. Confirm private avatar uploads store `/api/avatars/{uid}` and the public directory still omits private avatar URLs.
+1. Independently review this branch tip.
+2. After authorization, run the gated live OpenAI check with synthetic prompts.
+3. Configure the OpenAI key and confirm the `$1` / `$5` / `$100` monthly caps.
+4. Deploy only after independent verification. Confirm a mixed pricing and hair-care question reaches the model, a clear price FAQ stays deterministic, and two customers cannot share a personalized reply.
 
 Rollback:
 
 1. Shift traffic back to the previous Cloud Run revision.
-2. Leave Firestore rules unchanged; the new collections are already default-deny.
+2. Leave Firestore rules unchanged.
 3. Remove or disable the OpenAI key on the rolled-back revision if it should not remain configured.
-4. Do not restore production data; this feature does not rewrite salon records.
 
 ## Exact development commit SHA
 
@@ -198,4 +195,6 @@ Independent review commit: `38a2196339ae2c9f821620c97bdc406e2d3d0d7f`
 
 Remediation commit SHA: `2fa1b6b81f70fcd2097f076b96156642df21ce15`
 
-Exact development commit SHA: review the tip of `feature/openai-chatbot`. The functional remediation is `2fa1b6b81f70fcd2097f076b96156642df21ce15`; later commits only record report metadata.
+Final verification commit: `2220cc77fc9cfc45b11227561d85294afcb46acb`
+
+Exact development commit SHA: review the tip of `feature/openai-chatbot` after the FAQ mixed-intent commit.
