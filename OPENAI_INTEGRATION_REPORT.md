@@ -13,6 +13,7 @@
 | Implementation commit SHA | `902b97a684f6fd01dcdc3e862555a30c704272a8` |
 | Reliability commit SHA | `2259bddeaa17a310c30a72c8a085c95f97ed8110` |
 | Remediation commit SHA | `2fa1b6b81f70fcd2097f076b96156642df21ce15` |
+| Review target | tip of `feature/openai-chatbot` |
 
 The current checkout at `/Users/javencuff/Developer/True-lengths-` remained on `chore/overnight-hardening-20261215` with its uncommitted work untouched. The pending `security/public-directory-avatar` worktree was not modified. This branch now includes the relative private-avatar URL contract and keeps the approved public-directory avatar filter from `6489724`.
 
@@ -197,4 +198,4 @@ Independent review commit: `38a2196339ae2c9f821620c97bdc406e2d3d0d7f`
 
 Remediation commit SHA: `2fa1b6b81f70fcd2097f076b96156642df21ce15`
 
-Exact development commit SHA: `2fa1b6b81f70fcd2097f076b96156642df21ce15`
+Exact development commit SHA: review the tip of `feature/openai-chatbot`. The functional remediation is `2fa1b6b81f70fcd2097f076b96156642df21ce15`; later commits only record report metadata.
