@@ -14,7 +14,7 @@
 | Implementation commit SHA | `902b97a684f6fd01dcdc3e862555a30c704272a8` |
 | Reliability commit SHA | `2259bddeaa17a310c30a72c8a085c95f97ed8110` |
 | Remediation commit SHA | `2fa1b6b81f70fcd2097f076b96156642df21ce15` |
-| FAQ mixed-intent commit SHA | recorded below after this change is committed |
+| FAQ mixed-intent commit SHA | `703cb259c3b5d1626db045f50f1e2c36414fdf74` |
 | Review target | tip of `feature/openai-chatbot` |
 
 The current checkout at `/Users/javencuff/Developer/True-lengths-` remained on `chore/overnight-hardening-20261215` with its uncommitted work untouched. The pending `security/public-directory-avatar` worktree was not modified. Port 3000 remained owned by the scalability worktree.
@@ -197,4 +197,6 @@ Remediation commit SHA: `2fa1b6b81f70fcd2097f076b96156642df21ce15`
 
 Final verification commit: `2220cc77fc9cfc45b11227561d85294afcb46acb`
 
-Exact development commit SHA: review the tip of `feature/openai-chatbot` after the FAQ mixed-intent commit.
+FAQ mixed-intent commit SHA: `703cb259c3b5d1626db045f50f1e2c36414fdf74`
+
+Exact development commit SHA: review the tip of `feature/openai-chatbot`. The functional FAQ correction is `703cb259c3b5d1626db045f50f1e2c36414fdf74`; a later commit may record this report metadata.
