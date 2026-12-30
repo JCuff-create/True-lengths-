@@ -5,6 +5,8 @@ Prepared for controlled activation. Recurring paid automations are not active. N
 ## Ready
 
 - Isolated branch `chore/autonomous-workflow-config` contains the project rules, subagents, skill, hooks, claim script, and workflow docs.
+- Draft configuration pull request: https://github.com/JCuff-create/True-lengths-/pull/26
+- Trial ticket: https://github.com/JCuff-create/True-lengths-/issues/25 labeled `proposed`, not `approved`. Claiming that issue fails closed.
 - Proposed triggers are supported: scheduled cron, GitHub issue label changed, draft pull request opened, and pull request pushed.
 - Ticket claiming uses an `approved` check, an `agent:in-progress` lock, and first-claim-wins comments.
 - Failed QA returns work to development through `agent:changes-requested`.
