@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-import { stdin } from 'node:process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { checkSubagentTask, readInput } from './policy.mjs';
 
-const input = JSON.parse(await readStdin());
+const input = await readInput();
 const type = String(input.subagent_type || '');
 const task = String(input.task || '');
 const parent = String(input.parent_conversation_id || 'unknown');
@@ -14,8 +14,9 @@ if (type === 'best-of-n-runner') {
   deny('Best-of-n runs are disabled to cap API spending.');
 }
 
-if (/\b(merge|deploy|production write|branch protection)\b/i.test(task) && /\b(now|immediately|without approval)\b/i.test(task)) {
-  deny('Subagents cannot merge, deploy, or change production without the owner\'s explicit approval.');
+const restricted = checkSubagentTask(task);
+if (restricted) {
+  deny(restricted);
 }
 
 const statePath = path.join(os.tmpdir(), 'true-lengths-subagent-caps.json');
@@ -52,16 +53,4 @@ function readState(statePath) {
   } catch {
     return {};
   }
-}
-
-function readStdin() {
-  return new Promise((resolve, reject) => {
-    let data = '';
-    stdin.setEncoding('utf8');
-    stdin.on('data', (chunk) => {
-      data += chunk;
-    });
-    stdin.on('end', () => resolve(data || '{}'));
-    stdin.on('error', reject);
-  });
 }

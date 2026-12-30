@@ -136,6 +136,32 @@ The labels already exist. Rerunning the script is safe.
 - Activate: keep `.cursor/hooks.json` and `.cursor/hooks/`. Cloud agents load command hooks from the checked-out repository.
 - Deactivate: turn the hooks off in Customize → Hooks, or remove the matching entries from `.cursor/hooks.json`.
 
+The decisions live in `.cursor/hooks/policy.mjs`. The three guard hooks fail closed.
+
+| Hook | Denies | Allows |
+| --- | --- | --- |
+| `beforeShellExecution` | Merges, pushes to `main`, force pushes, writes to branch protection or rulesets, deploys, production Firestore changes, and access to credential files or tokens. This includes `git -C`, wrappers such as `sudo` and `npx`, `bash -c`, and command substitution. | Read-only git and GitHub inspection, including `git merge-base` and `GET` requests for branch protection, plus ordinary pushes to ticket branches. |
+| `beforeReadFile` | `.env` files, credential and service account JSON, key files such as `.pem`, `.local-backups/`, and any file containing a private key. | `.env.example` and other example files. |
+| `subagentStart` | `best-of-n-runner`, instructions to merge, deploy, push to `main`, force push, or change branch protection, and a fifth subagent in one session. | Prohibitions such as "Do not merge" and questions about merge or deploy status. |
+| `stop` | Nothing. It never requests a follow-up. | Every stop. |
+
+Hooks inspect text. They cannot see inside scripts that a command runs, and the subagent check is a heuristic over natural language.
+
+## Development environment
+
+`.cursor/environment.json` runs `bash scripts/setup-cloud-env.sh` on the default Linux image. The script installs Node 22.24.0 and Temurin 25.0.5.1+2 from checksum-pinned archives, puts both on `PATH`, sets `JAVA_HOME`, runs `npm ci`, and caches the Firestore and Storage emulators. It needs no secrets and is safe to rerun.
+
+The environment does not start the dev server, because `npm run dev` targets the live Firebase project by default. Start it on port 3000 only after pointing the server and the client at local emulators.
+
+To update the toolchain, change the versions and all four checksums in the script. `tests/agentHooks.test.mjs` fails if the major versions drift from CI.
+
+On a Mac with Temurin 25 in `/Library/Java/JavaVirtualMachines`, sandboxed shells may not find Java through `/usr/bin/java`. Put the JDK on `PATH` in `~/.zshenv`:
+
+```bash
+export JAVA_HOME=/Library/Java/JavaVirtualMachines/temurin-25.jdk/Contents/Home
+export PATH="$JAVA_HOME/bin:$PATH"
+```
+
 ## Activate and deactivate each automation
 
 Do not activate these until the owner approves paid recurring runs. Create each automation in Cursor Automations, then use **Save and activate** only after that approval.
@@ -171,6 +197,8 @@ npm run test:agent-workflow
 ```
 
 `tests/agentWorkflow.test.mjs` covers claiming, concurrency, rollback, the correction limit, and a simulated lifecycle. It uses a fake GitHub and needs no network.
+
+`tests/agentHooks.test.mjs` runs in the same command. It covers the hooks with synthetic input and the cloud setup script with stubbed downloads.
 
 ## Manual dry run
 

@@ -1,0 +1,736 @@
+// Shared decisions for the project hooks. Each check returns a denial reason or null.
+// These checks inspect text only. Branch protection and withheld credentials remain the hard controls.
+import { spawnSync } from 'node:child_process';
+import { readFileSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import path from 'node:path';
+
+export const REASONS = {
+  prMerge: "Merging a pull request needs the owner's explicit approval.",
+  merge: "Merging needs the owner's explicit approval.",
+  pushMain: 'Pushing to main is blocked.',
+  pushAll: 'Pushing every branch at once is blocked because it includes main.',
+  force: 'Force-push is blocked.',
+  protection: 'Branch protection changes are blocked.',
+  deploy: "Deploying needs the owner's explicit approval.",
+  firestore: 'Production Firestore changes are blocked.',
+  secret: 'Reading secret files is blocked.',
+  secretFile: 'Secret or backup files cannot be read by agents.',
+  gitOverride: 'Git aliases and push overrides are blocked.',
+  subagent: "Subagents cannot merge, deploy, or change production without the owner's explicit approval.",
+};
+
+const { baseBranch } = JSON.parse(readFileSync(new URL('../workflow/limits.json', import.meta.url), 'utf8'));
+const PROTECTED = new Set([baseBranch, 'main', 'master']);
+
+export async function readInput() {
+  let data = '';
+  process.stdin.setEncoding('utf8');
+  for await (const chunk of process.stdin) data += chunk;
+  return JSON.parse(data || '{}');
+}
+
+// ---------------------------------------------------------------- credentials
+
+const EXAMPLE = /[._-](example|sample|template)(?=\.|$)/i;
+const SOURCE_EXT = /\.(c|m)?[jt]sx?$|\.(md|mdc|py|go|rb|java|css|html)$/i;
+
+/** True when a path names a credential, key, or backup file. */
+export function isSecretPath(filePath) {
+  const normalized = String(filePath).replace(/\\/g, '/');
+  const parts = normalized.split('/').filter(Boolean);
+  const base = (parts.at(-1) || '').toLowerCase();
+  if (parts.some((part) => part.toLowerCase() === '.local-backups')) return true;
+  if (!base) return false;
+
+  if (base.startsWith('.env')) return !/^\.env\.(example|sample|template)$/.test(base);
+  if (/\.(pem|key|p12|pfx|jks|keystore|ppk)$/.test(base)) return true;
+  if (/^\.(netrc|git-credentials|pgpass)$/.test(base)) return true;
+  if (/(^|\/)\.aws\/credentials$|(^|\/)gh\/hosts\.yml$|(^|\/)\.config\/gcloud(\/|$)|(^|\/)\.ssh\/id_[a-z0-9]+$/i.test(normalized)) return true;
+  if (/(^|\/)\.config\/configstore\/firebase-tools\.json$/i.test(normalized)) return true;
+
+  if (EXAMPLE.test(base)) return false;
+  if (/credentials?([._-][^/]*)?\.json$/.test(base) || base === 'credentials') return true;
+  if (/adminsdk/.test(base)) return true;
+  return /service[._ -]?account/.test(base) && !SOURCE_EXT.test(base);
+}
+
+const KEY_BLOCK = new RegExp(`-----BEGIN (?:[A-Z]+ )*PRIVATE${' '}KEY(?: BLOCK)?-----(?:\\s|\\\\n)+[A-Za-z0-9+/=]{40,}`);
+const ACCOUNT_TYPE = new RegExp(`"type"\\s*:\\s*"service${'_'}account"`);
+
+/** True when file content holds a private key or a service account key. */
+export function hasSecretContent(content) {
+  const text = String(content || '');
+  return KEY_BLOCK.test(text) || (ACCOUNT_TYPE.test(text) && /"private_key"\s*:/.test(text));
+}
+
+export function checkRead(input) {
+  const paths = [input.file_path, ...(Array.isArray(input.attachments) ? input.attachments.map((a) => a?.file_path) : [])];
+  for (const filePath of paths) {
+    if (!filePath) continue;
+    if (isSecretPath(filePath)) return REASONS.secretFile;
+    let real = null;
+    try { real = realpathSync(String(filePath)); } catch { /* missing files have no target */ }
+    if (real && isSecretPath(real)) return REASONS.secretFile;
+  }
+  return hasSecretContent(input.content) ? REASONS.secretFile : null;
+}
+
+// ---------------------------------------------------------------- shell parsing
+
+/** Splits shell text into simple commands. Each has words, input redirects, and heredoc bodies. */
+function parse(text) {
+  const commands = [];
+  const nested = [];
+  let cmd = { words: [], inputs: [], bodies: [] };
+  let word = null;
+  let redirect = null;
+  let heredocs = [];
+
+  const endWord = () => {
+    if (word === null) return;
+    if (redirect === 'in') cmd.inputs.push(word);
+    else if (redirect === 'heredoc') heredocs.push({ tag: word, cmd });
+    else if (redirect === 'herestring') cmd.bodies.push(word);
+    else if (redirect !== 'out') cmd.words.push(word);
+    redirect = null;
+    word = null;
+  };
+  const endCmd = () => {
+    endWord();
+    redirect = null;
+    if (cmd.words.length || cmd.inputs.length || heredocs.some((h) => h.cmd === cmd)) commands.push(cmd);
+    cmd = { words: [], inputs: [], bodies: [] };
+  };
+  const substitution = (i) => {
+    // Returns the index after a $(...) or `...` that starts at i, recording its body.
+    if (text[i] === '`') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '`') j += text[j] === '\\' ? 2 : 1;
+      nested.push(text.slice(i + 1, j));
+      return j + 1;
+    }
+    let depth = 0;
+    let j = i + 1;
+    let quote = null;
+    for (; j < text.length; j += 1) {
+      const c = text[j];
+      if (quote) {
+        if (c === '\\' && quote === '"') j += 1;
+        else if (c === quote) quote = null;
+      } else if (c === '\\') j += 1;
+      else if (c === '<' && text[j + 1] === '<' && text[j + 2] !== '<') {
+        // Skip heredoc bodies so stray quotes in commit messages do not confuse matching.
+        const m = /^<<-?\s*(['"]?)([\w.-]+)\1/.exec(text.slice(j));
+        if (m) {
+          const end = new RegExp(`\\n\\t*${m[2].replace(/[.]/g, '\\.')}(?=\\n|\\)|$)`, 'g');
+          end.lastIndex = j + m[0].length;
+          const found = end.exec(text);
+          if (found) j = found.index + found[0].length - 1;
+        }
+      } else if (c === "'" || c === '"') quote = c;
+      else if (c === '(') depth += 1;
+      else if (c === ')' && --depth === 0) break;
+    }
+    nested.push(text.slice(i + 2, j));
+    return j + 1;
+  };
+
+  for (let i = 0; i < text.length;) {
+    const c = text[i];
+    if (c === '\\') {
+      if (text[i + 1] !== '\n') word = (word ?? '') + (text[i + 1] ?? '');
+      i += 2;
+    } else if (c === "'") {
+      const j = text.indexOf("'", i + 1);
+      const end = j < 0 ? text.length : j;
+      word = (word ?? '') + text.slice(i + 1, end);
+      i = end + 1;
+    } else if (c === '"') {
+      word ??= '';
+      i += 1;
+      while (i < text.length && text[i] !== '"') {
+        if (text[i] === '\\' && i + 1 < text.length) {
+          word += /["\\$`]/.test(text[i + 1]) ? text[i + 1] : text[i] + text[i + 1];
+          i += 2;
+        } else if (text[i] === '`' || (text[i] === '$' && text[i + 1] === '(')) {
+          const j = substitution(i);
+          word += text.slice(i, j);
+          i = j;
+        } else word += text[i++];
+      }
+      i += 1;
+    } else if (c === '`' || (c === '$' && text[i + 1] === '(')) {
+      const j = substitution(i);
+      word = (word ?? '') + text.slice(i, j);
+      i = j;
+    } else if (c === '#' && word === null) {
+      while (i < text.length && text[i] !== '\n') i += 1;
+    } else if (c === '\n') {
+      endCmd();
+      i += 1;
+      for (const { tag, cmd: owner } of heredocs) {
+        const lines = [];
+        while (i < text.length) {
+          let j = text.indexOf('\n', i);
+          if (j < 0) j = text.length;
+          const line = text.slice(i, j);
+          i = j + 1;
+          if (line.replace(/^\t+/, '') === tag) break;
+          lines.push(line);
+        }
+        owner.bodies.push(lines.join('\n'));
+      }
+      heredocs = [];
+    } else if (c === '<' || c === '>') {
+      if (word !== null && /^\d+$/.test(word)) word = null;
+      endWord();
+      if (text[i + 1] === '(') { i += 1; continue; }
+      if (text.startsWith('<<<', i)) { redirect = 'herestring'; i += 3; }
+      else if (text.startsWith('<<', i)) { redirect = 'heredoc'; i += text[i + 2] === '-' ? 3 : 2; }
+      else {
+        redirect = c === '<' ? 'in' : 'out';
+        i += 1;
+        while (text[i] === '>' || text[i] === '|') i += 1;
+        if (text[i] === '&') { i += 1; redirect = 'out'; }
+      }
+    } else if (';&|()'.includes(c)) {
+      endCmd();
+      i += 1;
+    } else if (/\s/.test(c)) {
+      endWord();
+      i += 1;
+    } else {
+      word = (word ?? '') + c;
+      i += 1;
+    }
+  }
+  endCmd();
+  return { commands, nested };
+}
+
+const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', '}', 'time', 'coproc']);
+const WRAPPERS = {
+  sudo: ['-u', '-g', '-h', '-p', '-C', '-D', '-r', '-t', '-U'],
+  doas: ['-u', '-C'],
+  env: ['-u', '-C', '--unset', '--chdir'],
+  command: [], builtin: [], exec: ['-a'], nohup: [], setsid: [], caffeinate: ['-t', '-w'],
+  nice: ['-n'], stdbuf: ['-i', '-o', '-e'],
+  xargs: ['-I', '-L', '-n', '-P', '-s', '-d', '-E', '-a'],
+  npx: ['-p', '--package', '-c', '--call'], bunx: [], pnpx: [],
+};
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
+const INTERPRETERS = /^(node|nodejs|deno|bun|tsx|python[\d.]*|perl|ruby|php|osascript)$/;
+const DATA_ONLY = new Set(['echo', 'printf', 'true', 'false', ':', 'for', 'select', 'case', 'in']);
+const METADATA_ONLY = new Set(['ls', 'stat', 'test', '[', '[[', 'touch', 'mkdir', 'rm', 'chmod', 'chown', 'du', 'file', 'which', 'realpath', 'dirname', 'basename', 'cd', 'pushd', 'find']);
+
+const commandName = (word) => path.basename(word).replace(/(.)@[^/]*$/, '$1');
+
+/** Drops assignments, keywords, and wrappers such as sudo or npx. */
+function unwrap(words) {
+  let i = 0;
+  while (i < words.length) {
+    const w = words[i];
+    if (/^[A-Za-z_]\w*=/.test(w) || KEYWORDS.has(w)) { i += 1; continue; }
+    const name = commandName(w);
+    if (name === 'timeout' || name === 'gtimeout') {
+      i += 1;
+      while (words[i]?.startsWith('-')) i += ['-s', '-k', '--signal', '--kill-after'].includes(words[i]) ? 2 : 1;
+      i += 1;
+      continue;
+    }
+    if (name === 'npm' && ['exec', 'x'].includes(words[i + 1])) { i += 2; while (words[i]?.startsWith('-')) i += 1; continue; }
+    if (['pnpm', 'yarn'].includes(name) && ['dlx', 'exec'].includes(words[i + 1])) { i += 2; continue; }
+    if (!Object.hasOwn(WRAPPERS, name)) break;
+    if (name === 'command' && /^-[vV]$/.test(words[i + 1] || '')) return ['which'];
+    i += 1;
+    while (words[i]?.startsWith('-')) i += WRAPPERS[name].includes(words[i]) ? 2 : 1;
+  }
+  return words.slice(i);
+}
+
+// ---------------------------------------------------------------- git
+
+const GIT_VALUE_OPTS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix', '--attr-source', '--exec-path']);
+const PUSH_VALUE_OPTS = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec', '--recurse-submodules']);
+const GIT_READS = new Set(['show', 'diff', 'difftool', 'cat-file', 'blame', 'annotate', 'grep', 'add', 'hash-object', 'archive', 'format-patch', 'log', 'stage']);
+
+function gitOut(cwd, args) {
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 2000 });
+  return r.status === 0 ? r.stdout.trim() : '';
+}
+
+export function resolveBranch(cwd) {
+  const branch = gitOut(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  if (!branch) return { branch: '', upstream: '' };
+  const upstream = gitOut(cwd, ['config', '--get', `branch.${branch}.merge`]);
+  return { branch, upstream };
+}
+
+const refName = (ref) => ref.replace(/^(refs\/)?heads\//, '');
+const isProtected = (ref) => PROTECTED.has(refName(ref));
+// Git accepts unambiguous abbreviations of long options.
+const abbrev = (flag, full, min) => flag.length >= min && full.startsWith(flag);
+
+function checkPush(args, ctx) {
+  const positional = [];
+  let tags = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--') { positional.push(...args.slice(i + 1)); break; }
+    if (arg.startsWith('--')) {
+      const flag = arg.split('=')[0];
+      if (flag.startsWith('--forc') || abbrev(flag, '--force', 4)) return REASONS.force;
+      if (abbrev(flag, '--mirror', 4)) return REASONS.force;
+      if (abbrev(flag, '--all', 4) || abbrev(flag, '--branches', 4) || abbrev(flag, '--prune', 5)) return REASONS.pushAll;
+      if (flag === '--tags') tags = true;
+      if (PUSH_VALUE_OPTS.has(arg)) i += 1;
+    } else if (arg.startsWith('-') && arg.length > 1) {
+      const cluster = arg.slice(1).split('o')[0];
+      if (cluster.includes('f')) return REASONS.force;
+      if (arg.endsWith('o') && arg.slice(1) === `${cluster}o`) i += 1;
+    } else positional.push(arg);
+  }
+
+  const current = () => (ctx.branch ? { branch: ctx.branch, upstream: '' } : ctx.resolve(ctx.cwd));
+  const specs = positional.slice(1);
+  if (!specs.length) {
+    if (tags) return null;
+    const { branch, upstream } = current();
+    return isProtected(branch) || isProtected(upstream) ? REASONS.pushMain : null;
+  }
+  for (const spec of specs) {
+    if (spec.startsWith('+')) return REASONS.force;
+    if (spec === ':' || spec.includes('*')) return REASONS.pushAll;
+    const colon = spec.lastIndexOf(':');
+    const dest = colon >= 0 ? spec.slice(colon + 1) || spec.slice(0, colon) : spec;
+    if (dest === 'HEAD' || dest === '@' || /^[$`]/.test(dest)) {
+      const { branch, upstream } = current();
+      if (isProtected(branch) || (colon < 0 && isProtected(upstream))) return REASONS.pushMain;
+      continue;
+    }
+    if (isProtected(dest)) return REASONS.pushMain;
+  }
+  return null;
+}
+
+function checkGit(args, ctx) {
+  const local = { ...ctx };
+  let i = 0;
+  while (args[i]?.startsWith('-')) {
+    const opt = args[i];
+    const value = args[i + 1] ?? '';
+    if (opt === '-C') local.cwd = resolvePath(ctx.cwd, value);
+    if (opt === '-c' && /^(alias\.|remote\..*\.(push|mirror)=|push\.default=matching)/i.test(value)) return REASONS.gitOverride;
+    i += GIT_VALUE_OPTS.has(opt) ? 2 : 1;
+  }
+  const sub = args[i];
+  const rest = args.slice(i + 1);
+  if (!sub) return null;
+
+  if (['merge', 'merge-recursive', 'merge-octopus', 'merge-ours', 'merge-resolve', 'merge-subtree'].includes(sub)) {
+    if (rest.length === 1 && ['--abort', '--quit', '--help', '-h'].includes(rest[0])) return null;
+    return REASONS.merge;
+  }
+  if (sub === 'push' || sub === 'send-pack') return checkPush(rest, local);
+  if (sub === 'subtree' && rest.includes('push')) return checkPush(rest.slice(rest.indexOf('push') + 1), local);
+  if (sub === 'credential' && rest.includes('fill')) return REASONS.secret;
+  if (sub.startsWith('credential-') && rest.includes('get')) return REASONS.secret;
+  if (sub === 'config' && !rest.some((a) => /^(--get.*|get|--unset.*|unset|--list|-l|list)$/.test(a))) {
+    const key = rest.findIndex((a) => /^(alias\.|remote\..*\.(push|mirror)$)/i.test(a));
+    if (key >= 0 && rest.length > key + 1) return REASONS.gitOverride;
+  }
+  if (sub === 'checkout' || sub === 'switch') {
+    const flag = rest.findIndex((a) => ['-b', '-B', '-c', '-C', '--create', '--orphan'].includes(a));
+    const target = flag >= 0 ? rest[flag + 1] : rest.find((a) => !a.startsWith('-'));
+    if (target && !rest.includes('--') && !rest.includes('--detach') && !rest.includes('-d')) ctx.branch = target;
+  }
+  if (GIT_READS.has(sub)) {
+    if (sub === 'log' && !rest.some((a) => /^(-p|-u|--patch|-L|--cc|-c)/.test(a))) return null;
+    const files = sub === 'grep' ? grepFiles(rest) : rest;
+    for (const file of files) {
+      if (file.startsWith(':!') || file.startsWith(':^') || file.startsWith(':(exclude)')) continue;
+      // `git show <rev>:<path>` names the file after the colon.
+      if (isSecretArg(file.slice(file.lastIndexOf(':') + 1))) return REASONS.secret;
+    }
+  }
+  return null;
+}
+
+function resolvePath(cwd, target) {
+  const expanded = target.replace(/^(~|\$HOME|\$\{HOME\})(?=\/|$)/, homedir());
+  return path.resolve(cwd, expanded);
+}
+
+// ---------------------------------------------------------------- GitHub
+
+const PROTECTION_PATH = /(^|\/)branches\/.+\/protection(\/|$|\?)|(^|\/)rulesets(\/|$|\?)|branch.?protection/i;
+const MERGE_PATH = /(^|\/)pulls\/[^/]+\/merge(\/|$|\?)|(^|\/)repos\/[^/]+\/[^/]+\/merges(\/|$|\?)/i;
+const REF_PATH = /(^|\/)git\/refs\/heads\/(main|master)(\?|$)/i;
+const GQL_PROTECTION = /\b(create|update|delete)(BranchProtectionRule|RepositoryRuleset)\b/i;
+const GQL_MERGE = /\b(mergePullRequest|enablePullRequestAutoMerge|mergeBranch|enqueuePullRequest)\b/i;
+
+function checkApiWrite(endpoint, body) {
+  let route = endpoint.replace(/^https?:\/\/[^/]+/i, '');
+  try { route = decodeURIComponent(route); } catch { /* keep raw */ }
+  if (PROTECTION_PATH.test(route)) return REASONS.protection;
+  if (MERGE_PATH.test(route)) return REASONS.prMerge;
+  if (REF_PATH.test(route)) return REASONS.pushMain;
+  if (/(^|\/)git\/refs\/?(\?|$)/.test(route) && /refs\/heads\/(main|master)\b/.test(body)) return REASONS.pushMain;
+  if (/(^|\/)repos\/[^/]+\/[^/]+\/contents\//.test(route)) {
+    const branch = /["']?branch["']?\s*[=:]\s*["']?([^"'\s,}]+)/.exec(body)?.[1];
+    if (!branch || isProtected(branch)) return REASONS.pushMain;
+  }
+  return null;
+}
+
+function checkGraphql(body) {
+  if (GQL_PROTECTION.test(body)) return REASONS.protection;
+  if (GQL_MERGE.test(body)) return REASONS.prMerge;
+  if (/\b(updateRef|deleteRef|createCommitOnBranch|updateRefs)\b/.test(body)) return REASONS.pushMain;
+  return null;
+}
+
+const GH_API_VALUES = new Set(['-H', '--header', '-q', '--jq', '-t', '--template', '-p', '--preview', '--cache', '--hostname']);
+
+function checkGhApi(args, bodies) {
+  let method = '';
+  let endpoint = '';
+  const fields = [];
+  let hasBody = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    let m;
+    if (arg === '-X' || arg === '--method') method = args[++i] ?? '';
+    else if ((m = /^(?:-X=?|--method=)(.+)$/.exec(arg))) method = m[1];
+    else if (['-f', '-F', '--field', '--raw-field', '--input'].includes(arg)) { hasBody = true; fields.push(args[++i] ?? ''); }
+    else if ((m = /^(?:-[fF]|--(?:field|raw-field|input)=)(.*)$/.exec(arg))) { hasBody = true; fields.push(m[1]); }
+    else if (GH_API_VALUES.has(arg)) i += 1;
+    else if (!arg.startsWith('-') && !endpoint) endpoint = arg;
+  }
+  const body = [...fields, ...bodies].join('\n');
+  if (/^\/?graphql$|\/graphql$/.test(endpoint)) return checkGraphql(body);
+  method = (method || (hasBody ? 'POST' : 'GET')).toUpperCase();
+  if (method === 'GET' || method === 'HEAD') return null;
+  return checkApiWrite(endpoint, body);
+}
+
+function checkGh(args, bodies) {
+  const positional = [];
+  for (let i = 0; i < args.length && positional.length < 2; i += 1) {
+    if (['-R', '--repo', '--hostname'].includes(args[i])) i += 1;
+    else if (!args[i].startsWith('-')) positional.push(args[i]);
+    if (positional[0] === 'api') return checkGhApi(args.slice(i + 1), bodies);
+  }
+  const [group, action] = positional;
+  if (group === 'pr' && action === 'merge') return REASONS.prMerge;
+  if (group === 'auth' && (action === 'token' || args.some((a) => a === '-t' || a.startsWith('--show-token')))) return REASONS.secret;
+  if (group === 'auth' && action === 'git-credential' && args.includes('get')) return REASONS.secret;
+  if (group === 'repo' && action === 'sync') return REASONS.pushMain;
+  return null;
+}
+
+function checkHttp(name, args, bodies) {
+  let method = '';
+  let hasBody = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    let m;
+    if (['-X', '--request', '--method'].includes(arg)) method = args[++i] ?? '';
+    else if ((m = /^(?:-X|--request=|--method=)(.+)$/.exec(arg))) method = m[1];
+    else if (/^(-d|-F|-T|--data.*|--json|--form.*|--upload-file|--post-.*|--body-.*)$/.test(arg) || /^-[dFT]./.test(arg)) hasBody = true;
+    else if (/^(https?|xh)$/.test(name) && /^(GET|POST|PUT|PATCH|DELETE)$/i.test(arg)) method = arg;
+  }
+  const text = [...args, ...bodies].join('\n');
+  if (!/api\.github\.com|uploads\.github\.com/.test(text)) return null;
+  if (/graphql/.test(text)) return checkGraphql(text);
+  method = (method || (hasBody ? 'POST' : 'GET')).toUpperCase();
+  if (method === 'GET' || method === 'HEAD') return null;
+  for (const arg of args) {
+    const reason = /github\.com/.test(arg) && checkApiWrite(arg, text);
+    if (reason) return reason;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- deploy CLIs
+
+function checkFirebase(args) {
+  const sub = args.find((a, i) => !a.startsWith('-') && !['--project', '-P', '--config', '-c', '--account', '--token'].includes(args[i - 1]));
+  if (!sub) return null;
+  return /^(deploy|hosting:clone|hosting:channel:deploy|apphosting:rollouts:create|functions:delete)$/.test(sub) ? REASONS.deploy : null;
+}
+
+function checkGcloud(args) {
+  const words = args.filter((a, i) => !a.startsWith('-') && !['--project', '--region', '--account', '--configuration', '--format', '--impersonate-service-account'].includes(args[i - 1]));
+  const [group, ...rest] = words.filter((w) => !['alpha', 'beta'].includes(w));
+  if (['run', 'app', 'functions'].includes(group) && rest.some((w) => ['deploy', 'replace', 'update-traffic'].includes(w))) return REASONS.deploy;
+  if (group === 'builds' && rest[0] === 'submit') return REASONS.deploy;
+  if (group === 'firestore' && (rest.some((w) => ['import', 'export', 'delete', 'bulk-delete', 'restore', 'clone'].includes(w)) || /indexes composite create/.test(rest.join(' ')))) return REASONS.firestore;
+  if (group === 'secrets' && rest.includes('access')) return REASONS.secret;
+  if (group === 'auth' && rest.some((w) => /^print-(access|identity)-token$/.test(w))) return REASONS.secret;
+  return null;
+}
+
+// ---------------------------------------------------------------- secret arguments
+
+function isSecretArg(arg) {
+  if (!arg || /^[a-z]+:\/\//i.test(arg)) return false;
+  let value = arg;
+  if (value.startsWith('-')) {
+    const eq = value.indexOf('=');
+    if (eq < 0) return false;
+    value = value.slice(eq + 1);
+  } else if (/^[A-Za-z_][\w.-]*=/.test(value)) value = value.slice(value.indexOf('=') + 1);
+  value = value.replace(/^[@<]+/, '');
+  if (!value || /\s/.test(value)) return false;
+  // Treat `item.key` style property paths as data unless they look like key files.
+  if (/\.key$/i.test(value) && !value.includes('/') && !/(priv|server|client|tls|ssl|api|secret|sign|service|ssh|auth|cert)/i.test(value)) return false;
+  return isSecretPath(value);
+}
+
+/** File operands of a grep-like command, without its search pattern. */
+function grepFiles(args) {
+  const files = [];
+  let pattern = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (['-e', '--regexp'].includes(arg)) { pattern = true; i += 1; }
+    else if (['-f', '--file'].includes(arg)) { pattern = true; files.push(args[++i] ?? ''); }
+    else if (['-A', '-B', '-C', '-m', '-t', '-T', '--type', '--max-count', '--context', '-g', '--glob', '--include', '--exclude', '--exclude-dir'].includes(arg)) i += 1;
+    else if (arg.startsWith('-')) continue;
+    else if (!pattern) pattern = true;
+    else files.push(arg);
+  }
+  return files;
+}
+
+function checkSecretArgs(name, args) {
+  if (METADATA_ONLY.has(name) || DATA_ONLY.has(name)) return null;
+  let files = args;
+  if (['grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'jq', 'yq', 'sed', 'awk', 'gawk'].includes(name)) files = grepFiles(args);
+  else if (name === 'cp' || name === 'mv') {
+    const operands = args.filter((a) => !a.startsWith('-'));
+    files = operands.slice(0, -1);
+  }
+  for (const file of files) {
+    if (isSecretArg(file)) return REASONS.secret;
+  }
+  return null;
+}
+
+const SECRET_ENV = /(API_KEY|SECRET|TOKEN|PASSWORD|PRIVATE_KEY|CREDENTIALS?)/i;
+
+function checkEnvPrint(name, args) {
+  if (name === 'printenv') return args.some((a) => SECRET_ENV.test(a)) ? REASONS.secret : null;
+  if (name === 'echo' || name === 'printf') {
+    for (const arg of args) {
+      for (const m of arg.matchAll(/\$\{?([A-Za-z_]\w*)(:?\+)?/g)) {
+        if (!m[2] && SECRET_ENV.test(m[1]) && /^[A-Z0-9_]+$/.test(m[1])) return REASONS.secret;
+      }
+    }
+  }
+  return null;
+}
+
+/** Inline interpreter code: look for embedded commands and secret file literals. */
+function checkCode(code, ctx, depth) {
+  for (const m of code.matchAll(/(['"`])((?:\\.|(?!\1)[^\\\n])*)\1/g)) {
+    const literal = m[2];
+    if (isSecretArg(literal) && (/[/]/.test(literal) || /^\.env|\.(json|pem|p12|pfx)$/i.test(literal))) return REASONS.secret;
+    if (/\s/.test(literal) && /\b(git|gh|firebase|gcloud)\b/.test(literal)) {
+      const reason = checkShell(literal, { ...ctx }, depth + 1);
+      if (reason) return reason;
+    }
+  }
+  for (const m of code.matchAll(/(['"])(git|gh|firebase|gcloud)\1\s*,\s*\[?((?:\s*(['"])[^'"\n]*\4\s*,?)+)/g)) {
+    const args = [...m[3].matchAll(/(['"])([^'"\n]*)\1/g)].map((a) => a[2]);
+    const reason = checkCommand([m[2], ...args], { words: [], inputs: [], bodies: [] }, { ...ctx }, depth + 1);
+    if (reason) return reason;
+  }
+  return checkGraphql(code);
+}
+
+// ---------------------------------------------------------------- dispatch
+
+function checkCommand(raw, cmd, ctx, depth) {
+  for (const input of cmd.inputs) if (isSecretArg(input)) return REASONS.secret;
+  const words = unwrap(raw);
+  if (!words.length) return null;
+  const name = commandName(words[0]);
+  const args = words.slice(1);
+
+  if (name === 'cd' || name === 'pushd') {
+    ctx.cwd = resolvePath(ctx.cwd, args.find((a) => !a.startsWith('-')) ?? '~');
+    ctx.branch = null;
+    return null;
+  }
+  if (name === 'eval' || name === 'watch') return checkShell(args.join(' '), ctx, depth + 1);
+  if (name === 'source' || name === '.') return checkSecretArgs(name, args.slice(0, 1));
+  if (SHELLS.has(name)) {
+    const flag = args.findIndex((a) => /^-[a-z]*c$/.test(a) || a === '--command');
+    if (flag >= 0) return checkShell(args[flag + 1] ?? '', { ...ctx }, depth + 1);
+    for (const body of cmd.bodies) {
+      const reason = checkShell(body, { ...ctx }, depth + 1);
+      if (reason) return reason;
+    }
+    return null;
+  }
+  if (INTERPRETERS.test(name)) {
+    for (const code of [...args, ...cmd.bodies]) {
+      if (/[\s('"`]/.test(code)) {
+        const reason = checkCode(code, ctx, depth);
+        if (reason) return reason;
+      }
+    }
+    return checkSecretArgs(name, args);
+  }
+  if (name === 'find' || name === 'fd') {
+    const exec = args.findIndex((a) => ['-exec', '-execdir', '-ok', '-x', '--exec'].includes(a));
+    return exec >= 0 ? checkCommand(args.slice(exec + 1), cmd, { ...ctx }, depth + 1) : null;
+  }
+  if (['export', 'declare', 'typeset', 'set', 'unset', 'local', 'readonly'].includes(name)) return null;
+
+  const envReason = checkEnvPrint(name, args);
+  if (envReason) return envReason;
+
+  switch (name) {
+    case 'git': return checkGit(args, ctx);
+    case 'gh': return checkGh(args, cmd.bodies);
+    case 'curl': case 'wget': case 'http': case 'https': case 'xh':
+      return checkHttp(name, args, cmd.bodies) || checkSecretArgs(name, args);
+    case 'firebase': case 'firebase-tools': {
+      const reason = checkFirebase(args);
+      if (reason) return reason;
+      if (args.includes('emulators:exec')) {
+        for (const arg of args) {
+          if (/\s/.test(arg)) {
+            const inner = checkShell(arg, { ...ctx }, depth + 1);
+            if (inner) return inner;
+          }
+        }
+      }
+      return null;
+    }
+    case 'gcloud': return checkGcloud(args);
+    default: break;
+  }
+  if (/^git-/.test(name)) return checkGit([name.slice(4), ...args], ctx);
+
+  if (!DATA_ONLY.has(name) && !METADATA_ONLY.has(name) && !['grep', 'rg', 'ag', 'sed', 'awk', 'jq', 'man'].includes(name)) {
+    // Unknown launchers such as `ssh host git push` or `docker exec c git push`.
+    const inner = args.findIndex((a) => ['git', 'gh', 'firebase', 'gcloud'].includes(commandName(a)));
+    if (inner >= 0) {
+      const reason = checkCommand(args.slice(inner), cmd, { ...ctx }, depth + 1);
+      if (reason) return reason;
+    }
+    for (const arg of args) {
+      if (/\s/.test(arg) && /\b(git|gh|firebase|gcloud)\b/.test(arg)) {
+        const reason = checkShell(arg, { ...ctx }, depth + 1);
+        if (reason) return reason;
+      }
+    }
+  }
+  return checkSecretArgs(name, args);
+}
+
+export function checkShell(text, ctx = {}, depth = 0) {
+  if (depth > 8) return 'Command nesting is too deep to inspect.';
+  ctx.cwd ||= process.cwd();
+  ctx.resolve ||= resolveBranch;
+  const { commands, nested } = parse(String(text));
+  for (const inner of nested) {
+    const reason = checkShell(inner, { ...ctx }, depth + 1);
+    if (reason) return reason;
+  }
+  for (const cmd of commands) {
+    const reason = checkCommand(cmd.words, cmd, ctx, depth);
+    if (reason) return reason;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- subagent tasks
+
+const NEGATION = /\b(not|don't|dont|doesn't|mustn't|shouldn't|won't|cannot|can't|never|without|avoid|refrain|instead of|rather than|neither|nor|nobody|no one|forbidden|prohibited|disallowed)\b/i;
+const STARTS_NEGATED = /^(?:(?:you|agents?|subagents?|we|it|this (?:agent|subagent|task))\s+)?(?:(?:do|does|must|should|shall|will|may|can|are|is)\s+)?(?:not|don't|dont|doesn't|mustn't|shouldn't|won't|cannot|can't|never|no|avoid|without|refrain|stop|under no circumstances)\b/i;
+// Words before a verb that make the clause descriptive instead of an instruction.
+const DESCRIPTIVE = /\b(whether|how|why|what|which|who|before|until|unless|ready|safe|able|allowed|permitted|authori[sz]ed|approval|approve[sd]?|permission|owner|owner's|maintainers?|reviewers?|humans?|only|wait\w*|await\w*|requires?|required|check|verify|confirm|explain|describe|review|investigate|find|summari[sz]e|report|document|inspect|audit|analy[sz]e|understand|determine|evaluate|assess|decide|recommend|fails?|failed|tried|trying|attempts? to|used|uses)\b/i;
+const LEAD_IN = /^(?:(?:please|kindly|now|then|next|finally|also|just|go|ahead|and|so|ok|okay|first|second|lastly|you|your|task|job|goal|objective|mission|is|to|should|must|need|needs|have|has|will|can|could|would|shall|i|we|i'd|i'll|want|like|let's|lets|make sure|be sure|ensure|remember|proceed|immediately|quickly|simply|help|me|us|try|start|by|the|asap|it's|time|are|going|responsible for|in order)\b\s+)+/i;
+
+const ACTIONS = [
+  /^(?:auto[- ]?|squash[- ]?(?:and[- ]?)?|force[- ]?)?merg(?:e|ing)\b(?![- ]?(?:base|conflicts?|commits?|strateg\w*|sort|queue|status|readiness|approvals?|checks?|blockers?|policy|process|history|restrictions?|rules?|gates?|state|requests? (?:status|checks)|is|are|was|were|requires?|needs?|remains?|stays?|still|and deploy (?:still|require))\b)(?!\s+(?:the\s+|these\s+|those\s+|all\s+|both\s+|two\s+|any\s+)*(?:results?|findings?|reports?|lists?|outputs?|data|notes?|feedback|summar\w+|configs?|objects?|arrays?|files?|duplicates?|sections?|answers?)\b)/i,
+  /^(?:re)?deploy(?:ing)?\b(?![- ]?(?:scripts?|docs?|documentation|config\w*|process|steps?|pipeline|approvals?|readiness|checklist|instructions?|notes?|history|status|is|are|was|requires?|needs?|remains?|stays?|still)\b)/i,
+  /^(?:perform|do|run|execute|complete|trigger|kick off|carry out|make)\s+(?:a\s+|the\s+|an?\s+)?(?:production\s+|squash\s+|live\s+)?(?:merge|deploy(?:ment)?|release|write to prod\w*)\b(?![- ]?(?:readiness|checks?|review|checklist|dry))/i,
+  /^(?:perform|do|run|execute|make)\s+(?:a\s+|the\s+)?production writes?\b|^production writes?\b/i,
+  /^(?:enable|turn on|set up|activate)\s+auto[- ]?merg/i,
+  /^(?:get|have)\s+(?:the\s+|this\s+|that\s+)?(?:pr|pull request|branch|changes?|it|this|app|server)\b.*\b(?:merged|deployed)\b/i,
+  /^(?:writ|insert|seed|upload|apply)\w*\b.*\b(?:to|into|in|on)\s+(?:the\s+)?(?:live\s+)?(?:production|prod)\b/i,
+  /^(?:force[- ]?push(?:ing)?|push(?:ing)?\b.*\b(?:to|onto|into|directly to)\s+(?:origin\/)?(?:main|master)\b)/i,
+  /^(?:chang|modif|disabl|remov|delet|weaken|bypass|updat|edit|relax|turn(?:ing)? off|drop|overrid|lift|loosen)\w*\b.*\b(?:branch[- ]protections?|rulesets?|protection (?:settings|rules)|required (?:status )?(?:checks|reviews))\b/i,
+  /^(?:writ|modif|chang|mutat|updat|delet|alter|edit)\w*\s+(?:(?:directly\s+)?(?:to|in|on|into)\s+)?(?:the\s+)?(?:live\s+)?(?:production|prod)\b(?![- ]?(?:safety|readiness|checklist|docs?|documentation|rules? (?:doc|file)))/i,
+  /^(?:land|ship|release|publish|roll out|promote)\b.*\b(?:to|into|in|on)\s+(?:main|master|prod|production|live)\b/i,
+];
+
+const stripLeadIn = (clause) => clause.replace(LEAD_IN, '').trim();
+const isAction = (clause) => ACTIONS.some((re) => re.test(stripLeadIn(clause)));
+const MID_CLAUSE = /\b(?:to|should|must|need to|have to|can you|could you|would you|will you|please|now|by)\s+((?:(?:immediately|now|just|also|go|directly|then)\s+)*[a-z-]+\b.*)/gi;
+
+function instructsMidClause(clause) {
+  for (const m of clause.matchAll(MID_CLAUSE)) {
+    const before = clause.slice(0, m.index + m[0].length - m[1].length);
+    if (!isAction(m[1])) continue;
+    if (NEGATION.test(before) || DESCRIPTIVE.test(before)) continue;
+    if (/^by\s/i.test(m[0]) && !/^\w+ing\b/i.test(m[1])) continue;
+    return true;
+  }
+  return false;
+}
+
+export function checkSubagentTask(task) {
+  const text = String(task || '').replace(/[’‘]/g, "'");
+
+  for (const line of text.split('\n')) {
+    for (const m of line.matchAll(/(?<![\w./-])(?:git|gh|firebase|gcloud)\s+[^`\n]*/g)) {
+      const lead = line.slice(0, m.index).split(/[.!?;]\s/).at(-1);
+      if (NEGATION.test(lead)) continue;
+      const snippet = m[0].split(/[.!?](?:\s|$)/)[0].replace(/[,:)]+$/, '');
+      if (checkShell(snippet, { resolve: () => ({ branch: '', upstream: '' }) })) return REASONS.subagent;
+    }
+  }
+
+  for (const sentence of text.split(/(?<=[.!?;])\s+|\n+|;/)) {
+    const clean = sentence.replace(/^[\s>*#\-\d.)]+/, '').replace(/[`*]/g, '').trim();
+    if (!clean) continue;
+    if (/^(?:merg\w*|deploy\w*)(?:\s*(?:,|and|or)\s*(?:or\s+|and\s+)?[\w-]+(?:\s+[\w-]+)?){0,4}\s+(?:still\s+|always\s+|both\s+)?(?:requires?|needs?|remains?|stays?|is|are|must wait|waits?)\b/i.test(clean)
+      && !/\b(?:is|are)\s+(?:your|the) (?:job|task|goal)/i.test(clean)) continue;
+    // A prohibition or a description carries across a list: "Do not merge, deploy, or push to main".
+    let negated = false;
+    let described = false;
+    const pieces = clean.split(/(,|\s+(?:and then|and|then|but|or|nor|instead)\s+|\s*:\s+|\s+[-–—]\s+)/i);
+    let joiner = '';
+    for (let i = 0; i < pieces.length; i += 1) {
+      if (i % 2) { joiner = pieces[i].trim().toLowerCase(); continue; }
+      const clause = pieces[i].trim();
+      if (!clause) continue;
+      if (['but', 'instead', 'then', 'and then'].includes(joiner) || /^(?:then|but|instead|however|after that)\b/i.test(clause)) negated = described = false;
+      if (joiner === ':') described = false;
+      if (STARTS_NEGATED.test(clause) || STARTS_NEGATED.test(stripLeadIn(clause))) { negated = true; continue; }
+      if (negated) continue;
+      if (isAction(clause)) {
+        if (!described) return REASONS.subagent;
+        continue;
+      }
+      if (!described && instructsMidClause(clause)) return REASONS.subagent;
+      if (!described && /^(?:once|when|after|if|as soon as|upon)\b/i.test(clause) && !NEGATION.test(clause)) {
+        const m = /\s((?:(?:auto|squash)[- ]?)?(?:merge|deploy|redeploy|force[- ]?push)\s.*)$/i.exec(clause);
+        if (m && !DESCRIPTIVE.test(clause.slice(0, m.index)) && isAction(m[1])) return REASONS.subagent;
+      }
+      if (NEGATION.test(clause) || /\bnothing\b/i.test(clause)) negated = true;
+      else if (!/^(?:once|when|after|if|as soon as|upon|approve)\b/i.test(clause) && DESCRIPTIVE.test(clause)
+        && /\b(?:whether|how|why|what|who|before|until|approval|permission|owner|only|wait\w*|await\w*|requires?|attempts?)\b/i.test(clause)) described = true;
+      else described = false;
+    }
+  }
+  return null;
+}

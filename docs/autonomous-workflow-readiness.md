@@ -11,9 +11,43 @@ Prepared for controlled activation. Recurring paid automations are not active. N
 - Claims and assignments use an atomic git-ref ledger, are scoped to one cycle, accept only `queued` and `changesRequested`, and compare run IDs exactly.
 - Failed QA or review returns work to development for at most two correction cycles, then escalates to the owner.
 - Code review requires a passing QA result on the latest pull request commit.
-- `npm run test:agent-workflow` covers these rules and runs in the `verify` job.
+- `npm run test:agent-workflow` covers these rules, the hooks, and the cloud setup, and runs in the `verify` job.
 - `main` protection is on and unchanged. `GITHUB_BRANCH_PROTECTION.md` now matches the live settings.
 - Proposed backlog is in `docs/proposed-backlog.md`. No proposed ticket is approved.
+
+## Local verification and remediation (2026-12-30)
+
+A verification run intended for a Cloud Agent executed on the owner's Mac at `d98febc`. Locally, all five rules and `AGENTS.md` loaded, all five subagents were registered, the shell and read hooks fired, 46 workflow tests passed, and GitHub reads worked. The workflow skill did not load automatically, which is intended.
+
+| Finding | Resolution |
+| --- | --- |
+| The shell hook missed writes to `branches/main/protection`. | Writes to branch protection and rulesets are denied through `gh api`, GraphQL, and `curl`. Read-only `GET` requests stay allowed. |
+| `git -C . push origin main` was allowed. | The hook parses git global options, wrappers, nested shells, and implicit pushes from a `main` checkout. |
+| `git push origin +branch` was allowed. | `+` refspecs, combined short flags, and every `--force` variant are denied. |
+| `service-account.json` and `.pem` files were readable. | Both hooks cover service account, admin SDK, credential, and key file names. The read hook also checks content and symlinks. |
+| Subagent merge tasks were allowed without words like "now". | Instructions to merge, deploy, push to `main`, or change protection are denied regardless of urgency. |
+| `git merge-base` was blocked. | The hook matches the exact git subcommand. |
+| `cat .env.example` was blocked. | Both hooks share one allowlist for example files. |
+| `java` was unavailable in the verification shell. | The macOS `/usr/bin/java` stub failed only inside the sandbox. The installed Temurin 25 is now first on `PATH` through `~/.zshenv` and `~/.zprofile` on that Mac. |
+| Local Node was 26, and CI uses 22. | The cloud setup pins Node 22. The local Node install is unchanged. |
+| No cloud environment config existed. | `.cursor/environment.json` and `scripts/setup-cloud-env.sh` provide Node 22 and Temurin 25. |
+
+`tests/agentHooks.test.mjs` adds 21 regression tests. The local `PATH` change is machine-specific, so the tests cover only the cloud `PATH` setup.
+
+### Reuse of draft PR #6
+
+PR #6 added one `.cursor/environment.json` against the stale base `cursor/fix-ai-studio-deploy-6ad6`. PR #6 itself is unchanged.
+
+- Kept: the environment name, the default base image, `npm ci`, and port 3000.
+- Corrected: `"ports": [3000]` now uses the object form the current schema requires.
+- Added: pinned Node 22 and Temurin 25. PR #6 relied on the default image's Node and installed no Java.
+- Dropped: the terminal that auto-starts `npm run dev`. By default that server targets the live Firebase project.
+
+### Environment validation
+
+In a clean Ubuntu 24.04 arm64 container, running as a non-root user with `sudo`, the setup script installed Node 22.24.0 and Temurin 25.0.5.1. A second run reused both. Fresh shells found both on `PATH`, and lint, the workflow tests, and `npm run test:rules` passed. The x64 checksums come from the publishers' release data and were not exercised.
+
+Locally, `npm run test:agent-workflow` passed 67 of 67 tests, and all 19 checks listed in `.cursor/rules/testing.mdc` passed. In a live local session, the hooks allowed `git merge-base` and reading `.env.example`, and denied a `+` refspec and access to synthetic key files.
 
 ## Remaining blockers
 
@@ -21,10 +55,10 @@ Prepared for controlled activation. Recurring paid automations are not active. N
 2. Scheduled automations default to UTC. Confirm `America/New_York` in the editor, or use a `CRON_TZ=America/New_York` cron, and check the first run.
 3. This configuration is not on `main`. Event-driven automations that start from `main` will not see it until pull request #26 is merged with owner approval.
 4. `main` requires one approving review, and `JCuff-create` is the only collaborator. Pull requests authored by that account, including #26 and those opened by automations running as the owner, need another reviewer with write access.
-5. No live cloud agent has run. Rule and hook loading in the cloud is confirmed only from product documentation.
+5. No live cloud agent has run this verification. Rule and hook loading in the cloud is confirmed only from product documentation, which also says hooks do not run during early read-only turns.
 6. Cloud agents use a narrower GitHub token than the GitHub App. It is unverified whether that token can create `refs/agent-workflow/` refs and edit issue labels, comments, and assignees. If it cannot, the scripts fail closed and the owner would need to supply a fine-grained `GH_TOKEN` scoped to this repository.
 7. It is unverified whether a label added by one automation starts another automation.
-8. Cloud Agent environment config is not on `main`. Draft PR #6 is stale. Emulator tests need Java 25 in the cloud environment.
+8. `.cursor/environment.json` is not on `main`, and cloud builds read the default branch. Until PR #26 is merged, an agent on this branch must run `bash scripts/setup-cloud-env.sh` itself. A saved personal or team environment takes precedence over the file, so confirm that the environment's `environment.json` location points at it.
 9. Cloud Agent spend limits must be confirmed in the dashboard.
 10. The trial ticket stays unapproved until the owner replaces `proposed` with `approved`.
 11. `tests/stagingReadiness.emulator.mjs` is not wired into any script and fails during setup. See TL-09.
@@ -34,13 +68,16 @@ Prepared for controlled activation. Recurring paid automations are not active. N
 
 - If an agent dies while holding a ticket, the ticket stays held until the owner closes the issue.
 - A commit pushed after review does not clear `agent:ready-for-owner`. Compare `reviewedSha` with the head commit before merging.
-- Hooks match command text and are a backstop. Branch protection and withheld production credentials are the hard controls.
+- Hooks inspect command text and are a backstop. They do not see commands run from inside scripts or through MCP tools. Branch protection and withheld production credentials are the hard controls.
+- The subagent check is a heuristic. Unusual phrasing can slip through or be denied by mistake.
+- Live `subagentStart` and `stop` invocation was not exercised, to avoid starting extra agents. Both are covered by simulated input.
 
 ## Manual configuration still required
 
 - Arrange an approving reviewer for pull request #26.
 - Confirm dashboard spend limits and keep production credentials out of the Cloud Agent environment.
-- Provide a Cloud Agent environment with Node 22 and Java 25.
+- Point the Cloud Agent environment at `.cursor/environment.json` and confirm a successful build.
+- Rerun the verification in one live Cloud Agent.
 - On Teams or Enterprise plans, disable "Automatically fix CI Failures" so fixes stay inside the correction limit.
 - Create the five automations from `docs/autonomous-workflow.md`. Saving activates an automation, so turn each one off immediately if it is not meant to run.
 - Replace `proposed` with `approved` on the trial ticket when ready for a dry run.
