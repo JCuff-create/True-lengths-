@@ -1,0 +1,38 @@
+---
+description: Isolated branches, approved backlog, draft PRs, and change documentation for True Lengths Salon OS
+alwaysApply: true
+---
+
+# Development workflow
+
+All development agents working on True Lengths Salon OS must follow this workflow.
+
+## Isolated work
+
+- Work on an isolated branch or git worktree. Do not develop on `main`.
+- Keep one task per branch or worktree. Do not mix unrelated changes.
+- If another server is already running, use a free `PORT` so the two processes do not collide.
+- Do not rewrite, reset, or force-push shared history.
+
+## Approved backlog only
+
+- Implement only work the owner has explicitly approved in the current request or as a named backlog item.
+- If the request is vague, exploratory, or would expand scope, stop and ask. Do not invent features, refactors, or follow-on work.
+- Establishing or updating these rules is configuration work. It does not authorize product, security, or production changes.
+
+## Documentation
+
+Before submitting, record:
+
+- What changed and why
+- Files touched
+- Tests run and their results
+- Unresolved issues, skipped checks, and follow-up that still needs owner approval
+
+Put that record in the draft pull request body. Add or update a `docs/` note when the change affects authorization, data, or operations.
+
+## Draft pull requests
+
+- Submit completed work through a **draft** pull request against the intended base branch.
+- Do not mark a pull request ready for review, merge it, or push to `main` unless the owner explicitly asks.
+- Do not commit or push unless the owner has asked you to submit the change.

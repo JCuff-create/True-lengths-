@@ -1,0 +1,34 @@
+---
+description: Coordinate lead, development, QA, review, and daily reporting without duplicate work or production changes
+alwaysApply: true
+---
+
+# Autonomous workflow
+
+Use the four project rules plus `docs/autonomous-workflow.md`. GitHub issue labels are the assignment lock.
+
+## Caps
+
+- At most 2 development tickets in progress.
+- At most 2 correction cycles per ticket, then label `agent:blocked` and `agent:needs-owner` and escalate to the owner.
+- One QA run and one code-review run per pull request revision.
+- Do not start best-of-n runs, extra cloud agents, or paid model fallbacks.
+
+## Assignment lock
+
+- Implement only issues labeled `approved`. `proposed` is not approval.
+- Claim work with `node scripts/claim-agent-ticket.mjs <issue> <run-id>`. If the claim fails, skip the issue.
+- One issue per branch and worktree: `agent/issue-<number>-<slug>`.
+- Do not start a ticket whose files overlap an open `agent:in-progress` ticket.
+
+## QA and review
+
+- Failed QA returns the ticket to development by labeling `agent:changes-requested`.
+- Code review starts only after QA passes on the latest pull request commit.
+- Review and QA comments must record the commit SHA they inspected. If the pull request head moved, stop and wait for QA on the new commit.
+
+## Stop conditions
+
+- No approved issues: do nothing.
+- Do not retry past the correction cap.
+- Merge, deploy, production writes, and branch-protection changes still require the owner's explicit approval.

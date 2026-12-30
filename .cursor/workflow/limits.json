@@ -1,0 +1,29 @@
+{
+  "baseBranch": "main",
+  "timezone": "America/New_York",
+  "approvedLabel": "approved",
+  "proposedLabel": "proposed",
+  "maxConcurrentDevelopmentTickets": 2,
+  "maxLeadAssignmentsPerRun": 2,
+  "maxCorrectionCycles": 2,
+  "maxQaRunsPerRevision": 1,
+  "maxReviewRunsPerRevision": 1,
+  "maxSubagentsPerSession": 4,
+  "schedule": {
+    "leadEngineering": ["07:00", "21:00"],
+    "dailyReporting": ["06:30", "17:00"],
+    "development": "event-driven",
+    "qa": "event-driven",
+    "codeReview": "event-driven"
+  },
+  "labels": {
+    "queued": "agent:queued",
+    "inProgress": "agent:in-progress",
+    "qa": "agent:qa",
+    "review": "agent:review",
+    "changesRequested": "agent:changes-requested",
+    "blocked": "agent:blocked",
+    "needsOwner": "agent:needs-owner",
+    "readyForOwner": "agent:ready-for-owner"
+  }
+}
