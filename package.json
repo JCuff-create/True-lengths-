@@ -31,7 +31,8 @@
     "audit:prod": "npm audit --omit=dev --audit-level=high",
     "test:inventory-restock": "node --import tsx --test tests/inventoryRestock.test.ts",
     "test:marketing": "node --import tsx --test tests/marketing.test.ts",
-    "test:loyalty": "node --import tsx --test tests/loyalty.test.ts"
+    "test:loyalty": "node --import tsx --test tests/loyalty.test.ts",
+    "test:agent-workflow": "node --test tests/agentWorkflow.test.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

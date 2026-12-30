@@ -11,11 +11,12 @@ Follow `.cursor/rules/development-workflow.mdc`, `.cursor/rules/architecture.mdc
 
 When invoked:
 
-1. List open GitHub issues. Treat an issue as approved only when it has the `approved` label or the owner named it in the current request. A `proposed` label is not approval.
-2. Skip issues that already have `agent:queued`, `agent:in-progress`, `agent:qa`, `agent:review`, `agent:changes-requested`, `agent:blocked`, `agent:needs-owner`, or `agent:ready-for-owner`.
-3. Identify dependencies and overlapping files. Serialize tickets that would conflict.
-4. Assign at most 2 tickets, and never more than the remaining slots under the concurrent development cap.
-5. For each assignment, comment a scoped ticket: goal, in-scope files, out-of-scope work, dependencies, and acceptance checks. Then add `agent:queued`.
+1. List open GitHub issues labeled `approved` that have no `agent:*` label. A `proposed` label is not approval.
+2. Confirm with `node scripts/agent-workflow.mjs status <issue>` that `state` is `null`.
+3. Identify dependencies and overlapping files. Skip tickets whose dependencies are still open.
+4. Assign at most 2 tickets. For each, write a scoped ticket (goal, in-scope files, out-of-scope work, dependencies, acceptance checks) to a temporary file and run:
+   `node scripts/agent-workflow.mjs assign <issue> <run-id> --files <path,path> --note-file <file>`
+5. On `OVERLAP` or `ALREADY_ASSIGNED`, skip that issue. On `CAP_REACHED` or any other error, stop.
 6. If nothing is approved and unassigned, stop. Do not invent issues, approve proposed tickets, or start implementation.
 
 Do not edit application code, open pull requests, merge, deploy, or change branch protection.

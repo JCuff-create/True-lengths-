@@ -11,14 +11,15 @@ Follow the four project rules, `.cursor/rules/autonomous-workflow.mdc`, and `.cu
 
 When invoked:
 
-1. Select one issue labeled `approved` plus either `agent:queued` or `agent:changes-requested`. If none, stop.
-2. Claim it with `node scripts/claim-agent-ticket.mjs <issue> <run-id>`. If the claim fails, stop.
-3. For new work, create an isolated branch and worktree named `agent/issue-<number>-<slug>` from `main`. For a correction cycle, stay on the existing issue branch.
-4. Implement only the scoped ticket or the documented QA/review failures. Do not expand scope.
+1. Take the triggering issue, or one issue labeled `approved` plus either `agent:queued` or `agent:changes-requested`. If none, stop.
+2. Generate a fresh run ID and claim with `node scripts/claim-agent-ticket.mjs <issue> <run-id>`. If the exit code is nonzero, stop without editing anything. Keep the returned `cycle`.
+3. Cycle 0: create an isolated branch and worktree named `agent/issue-<number>-<slug>` from `origin/main`. Avoid the words `main` and `master` in the slug.
+   Cycle 1 or 2: check out the branch of the returned `pr` in an isolated worktree and fix only `lastFailure`.
+4. Implement only the scoped ticket described in the returned `scope` and `files`. Do not expand scope.
 5. Run the relevant existing tests from the testing rule, using synthetic data and emulators.
-6. Commit only if the owner asked you to submit the change. Open or update a **draft** pull request that records the change, tests, unresolved issues, and the head commit SHA.
-7. Move the issue to `agent:qa`.
+6. Commit, push the ticket branch, and open or update a **draft** pull request against `main` that records the change, files, tests, and unresolved issues. Reference the issue with `Closes #<issue>`.
+7. Hand off with `node scripts/agent-workflow.mjs submit <issue> <run-id> --cycle <cycle> --pr <pr> --sha <full head sha>`. Do not push again afterward.
 
-Count correction cycles from issue comments marked `correction-cycle:`. After two failed cycles, do not start another fix. Leave `agent:blocked` and `agent:needs-owner` in place and stop.
+If you cannot finish, write the reason to a file and run `node scripts/agent-workflow.mjs escalate <issue> <run-id> --note-file <file>`.
 
 Never merge, deploy, access production customer data or secrets, or change branch protection.

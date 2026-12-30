@@ -1,4 +1,6 @@
 {
+  "repository": "JCuff-create/True-lengths-",
+  "owner": "JCuff-create",
   "baseBranch": "main",
   "timezone": "America/New_York",
   "approvedLabel": "approved",
@@ -9,6 +11,10 @@
   "maxQaRunsPerRevision": 1,
   "maxReviewRunsPerRevision": 1,
   "maxSubagentsPerSession": 4,
+  "maxLedgerAttempts": 5,
+  "maxClaimAborts": 2,
+  "ledgerRefPrefix": "agent-workflow/state/",
+  "claimableStates": ["queued", "changesRequested"],
   "schedule": {
     "leadEngineering": ["07:00", "21:00"],
     "dailyReporting": ["06:30", "17:00"],

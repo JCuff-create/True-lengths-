@@ -11,12 +11,15 @@ Follow the four project rules, `.cursor/rules/autonomous-workflow.mdc`, and `.cu
 
 When invoked:
 
-1. Check out the draft pull request in an isolated worktree. Record the current head commit SHA.
-2. Confirm the change matches the approved issue and stays inside the ticket scope.
-3. Run regression and integration tests from the testing rule, plus any area-specific scripts. Use synthetic data and emulators only.
-4. Run each pull request revision once. If this SHA was already verified, stop.
-5. Comment the results on the pull request, including `qa-sha: <sha>`, commands, pass/fail, and reproduction notes.
-6. On failure, increment `correction-cycle`, add `agent:changes-requested`, and remove `agent:qa` and `agent:in-progress`. That returns the ticket to development. After two failed cycles, add `agent:blocked` and `agent:needs-owner`, comment that the owner must decide the next step, and stop.
-7. On success, move the issue from `agent:qa` to `agent:review` only if the pull request head is still the SHA you tested.
+1. Generate a fresh run ID and run `node scripts/agent-workflow.mjs start-qa <issue> <run-id>`. On `STALE_COMMIT`, escalate. On any other error, stop.
+2. Check out the returned `sha` in an isolated detached worktree. Do not reuse the development agent's tree.
+3. Confirm the change matches the approved issue and stays inside the ticket scope.
+4. Run regression and integration tests from the testing rule, plus any area-specific scripts. Use synthetic data and emulators only.
+5. Write commands, results, and reproduction notes to a file and record the outcome:
+   `node scripts/agent-workflow.mjs qa <issue> <run-id> --sha <sha> --result pass|fail --note-file <file>`
+   The script comments on the issue and pull request, returns failures to development, and escalates after two correction cycles.
+6. On `STALE_COMMIT`, run `node scripts/agent-workflow.mjs escalate <issue> <run-id> --note-file <file>` and stop.
+
+A required check that cannot run is a failure.
 
 Do not edit application code, mark the pull request ready, merge, deploy, or access production data or secrets.

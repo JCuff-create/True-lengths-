@@ -14,7 +14,7 @@ Priority order: pilot readiness, existing functionality, reliability, user exper
 | TL-06 | P2 | User experience | Keep booking and stylist primary actions reachable above the fixed bottom navigation. | Yes, layout only |
 | TL-07 | P2 | User experience | Restore `README.md` with local setup from existing docs. No secrets or production operations. | Yes, documentation only |
 | TL-08 | P2 | Automated testing | Run existing `test:password-reset`, `test:availability`, and `test:stylist-directory` in CI. | Yes, CI only |
-| TL-09 | P3 | Automated testing | Add a documented local script for `tests/stagingReadiness.emulator.mjs`. | Yes, test harness only |
+| TL-09 | P3 | Automated testing | Repair `tests/stagingReadiness.emulator.mjs`, which fails with a Firestore permission error during setup, and `tests/firebase.staging.json`, which the current Firebase CLI rejects. Then add a documented local script. | Yes, test harness only |
 | TL-10 | P3 | Reliability | Reduce the large frontend bundle with portal-level code splitting. | No |
 | TL-11 | P3 | Existing functionality | Design a trusted appointment-reminder scheduler. Implementation stays unapproved. | No |
 
@@ -22,7 +22,7 @@ Priority order: pilot readiness, existing functionality, reliability, user exper
 
 **TL-07 — Restore `README.md` with local setup from existing docs.**
 
-This is documentation only. It does not change production behavior, CI gates, or authorization. It is prepared as a GitHub issue labeled `proposed`. It is not labeled `approved`.
+This is documentation only. It does not change production behavior, CI gates, or authorization. It is prepared as [issue #25](https://github.com/JCuff-create/True-lengths-/issues/25), labeled `proposed`. It is not labeled `approved`.
 
 ## Out of scope for autonomous agents
 

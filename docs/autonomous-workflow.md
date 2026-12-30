@@ -2,7 +2,9 @@
 
 This configuration coordinates True Lengths Salon OS work through five agent roles. It uses the four project rules in `.cursor/rules/` and does not authorize merge, deploy, or production changes.
 
-`proposed` is not approval. Agents must stop when no issue is labeled `approved`.
+`proposed` is not approval. To approve an issue, the owner removes `proposed` and adds `approved`. Issues carrying both labels are refused. Agents stop when no issue is approved.
+
+The `approved` label is the owner's request to commit that ticket's work, push its branch, and open a draft pull request. It never authorizes merging or deploying.
 
 ## Roles
 
@@ -25,7 +27,7 @@ Timezone: `America/New_York`. Recurring automations stay off until the owner act
 | Lead Engineering Agent | 7:00 AM and 9:00 PM daily |
 | Daily Reporting | 6:30 AM and 5:00 PM daily |
 | Development Agent | Event-driven: issue labeled `agent:queued` or `agent:changes-requested` |
-| QA Agent | Event-driven: draft pull request opened, or pull request pushed |
+| QA Agent | Event-driven: issue labeled `agent:qa` |
 | Code Review Agent | Event-driven: issue labeled `agent:review` |
 
 Cursor scheduled automations default to UTC. When creating a schedule, confirm the editor is using `America/New_York`, or use a timezone-prefixed cron such as `CRON_TZ=America/New_York 0 7 * * *`. Recheck the first live run after any daylight-saving change.
@@ -35,37 +37,69 @@ Cursor scheduled automations default to UTC. When creating a schedule, confirm t
 These proposed triggers are supported by Cursor Automations on GitHub:
 
 - Scheduled / cron, including two daily times as two triggers on one automation
-- GitHub issue label changed
-- Draft pull request opened
-- Pull request pushed
+- GitHub issue label changed. Select the specific label and the "added" action.
+
+QA starts from the `agent:qa` label because the development agent records the submitted commit before that label is added. A pull request trigger could fire before the submission was recorded.
 
 Development, QA, and review stay event-driven. They do not use a recurring schedule.
 
-## Caps and claiming
+## Caps and state
 
 These values are in `.cursor/workflow/limits.json`:
 
-- 2 development tickets in progress
+- 2 active tickets (queued, in development, in QA, in review, or awaiting correction)
 - 2 lead assignments per run
 - 2 correction cycles per ticket
 - 1 QA run and 1 code-review run per pull request revision
 - 4 subagents per parent session
 
-Claiming uses `node scripts/claim-agent-ticket.mjs <issue> <run-id>`:
+`scripts/agent-workflow.mjs` performs every transition. Run it without arguments for usage.
 
-1. The issue must be open and labeled `approved`.
-2. The script adds `agent:in-progress` and writes `agent-claim: <run-id>`.
-3. The earliest claim comment wins. A later run exits without editing code.
-4. An issue already labeled `agent:in-progress` is skipped unless it was returned with `agent:changes-requested`.
+```text
+(none) --assign--> queued --claim--> inProgress --submit--> qa --pass--> review --pass--> readyForOwner
+                                        ^                    |              |
+                                        +-- changesRequested <+-----fail----+
+```
+
+### Atomic state
+
+Workflow state lives in an append-only ledger of git refs named `refs/agent-workflow/state/<sequence>`. Each entry is an annotated tag object holding the full state. GitHub lets only one writer create a given ref, so two concurrent transitions cannot both succeed. The loser re-reads the state and decides again, for at most five attempts. A refused claim writes no state and changes no labels.
+
+These refs are outside `refs/heads`, so they do not appear as branches or start CI. Only accounts with write access can create them. Issue comments are informational and are never read as state, which matters because this repository is public.
+
+`agent:*` labels mirror the ledger and fire the automation triggers. The old label is removed before the new one is added.
+
+### Claiming
+
+`node scripts/claim-agent-ticket.mjs <issue> <run-id>` succeeds only when all of these hold:
+
+1. The issue is open, labeled `approved`, and not labeled `proposed`.
+2. The ledger state is `queued` (cycle 0) or `changesRequested` (cycle 1 or 2).
+3. The only `agent:*` label on the issue matches that state.
+
+A claim belongs to one cycle. Earlier cycles do not block a later claim, and `submit` requires both the exact run ID and the current cycle. Run IDs are compared by exact equality.
+
+If updating labels fails, approval is withdrawn during the claim, or a ledger write lands despite an error, the script restores the previous state and labels. After two such aborts on one ticket, a third escalates it.
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success. JSON state on stdout. |
+| 1 | Invalid input or an unexpected GitHub error. |
+| 2 | Refused. This run holds nothing new. |
+| 3 | Needs attention. `SYNC_REQUIRED` means state was saved but labels were not; run `sync <issue>`. `ROLLBACK_FAILED` needs `status <issue>` and then `sync <issue>`; if the failed run still holds the ticket, close the issue or escalate with that run ID. |
 
 ## QA, review, and escalation
 
-1. Development opens or updates a draft pull request and labels the issue `agent:qa`.
-2. QA tests that pull request head SHA and comments `qa-sha: <sha>`.
-3. If QA fails, it labels `agent:changes-requested`. That event returns the ticket to development.
-4. After two failed cycles, QA or review labels `agent:blocked` and `agent:needs-owner` and stops. The owner decides the next step.
-5. Code review starts only when the issue has `agent:review` and a passing QA comment for the current head SHA.
-6. If the pull request head moves, review stops and waits for QA on the new commit.
+1. Development submits an open draft pull request against `main` from `agent/issue-<number>-<slug>`, with its full head SHA.
+2. `start-qa` and `start-review` each admit one run per commit. QA and review run IDs must differ from the earlier stages.
+3. Results are accepted only for the submitted SHA while it is still the pull request head. Review also requires that QA passed on that SHA.
+4. A failure in cycle 0 or 1 moves the ticket to `changesRequested` and increments the cycle. QA and review failures share this limit.
+5. A failure in cycle 2, or an explicit `escalate`, sets `agent:blocked` and `agent:needs-owner`, mentions `@JCuff-create`, and assigns the issue to the owner.
+6. A passing review sets `agent:ready-for-owner`. Before merging, confirm that `reviewedSha` from `status <issue>` still equals the pull request head.
+
+`readyForOwner` and `escalated` are final. To redo escalated work through agents, the owner opens and approves a new issue. If an agent dies while holding a ticket, the ticket stays held until the owner closes the issue, which frees its slot.
 
 ## One-time repository setup
 
@@ -74,6 +108,8 @@ Claiming uses `node scripts/claim-agent-ticket.mjs <issue> <run-id>`:
 ```bash
 node scripts/setup-agent-workflow-labels.mjs
 ```
+
+The labels already exist. Rerunning the script is safe.
 
 2. Confirm Cloud Agent spend limits before activating any automation.
 3. Keep the current `main` protection unchanged: required checks `verify` and `security`, one approving review, no force-push.
@@ -92,8 +128,8 @@ node scripts/setup-agent-workflow-labels.mjs
 
 ### Workflow skill
 
-- Activate: keep `.cursor/skills/salon-os-workflow/SKILL.md`.
-- Deactivate: turn the skill off in Customize → Skills, or add `disable-model-invocation: true`.
+- Activate: keep `.cursor/skills/salon-os-workflow/SKILL.md` and invoke `/salon-os-workflow`. It does not load on its own.
+- Deactivate: turn the skill off in Customize → Skills.
 
 ### Hooks
 
@@ -107,12 +143,14 @@ Do not activate these until the owner approves paid recurring runs. Create each 
 | Automation | Trigger | What it does |
 | --- | --- | --- |
 | Lead Engineering Agent | Daily at 7:00 AM and 9:00 PM America/New_York | Review `approved` issues and assign queued tickets |
-| Development Agent | Issue label `agent:queued` or `agent:changes-requested` | Claim one ticket, implement, test, open or update a draft pull request |
-| QA Agent | Draft pull request opened, and pull request pushed | Independently test the latest commit |
-| Code Review Agent | Issue label `agent:review` | Review only after QA passed on the latest commit |
+| Development Agent | Issue label `agent:queued` or `agent:changes-requested` added | Claim one ticket, implement, test, open or update a draft pull request |
+| QA Agent | Issue label `agent:qa` added | Independently test the submitted commit |
+| Code Review Agent | Issue label `agent:review` added | Review only after QA passed on the latest commit |
 | Daily Reporting | Daily at 6:30 AM and 5:00 PM America/New_York | Write the daily status summary |
 
-Leave pull request approvals disabled. Enable pull request comments for QA and review. Disable memories unless later approved.
+Each automation prompt should tell the agent to follow its file in `.cursor/agents/` and to stop if that file is missing. The code review automation performs the caller steps itself: `start-review`, review, then `review`.
+
+Leave pull request approvals disabled. Turn off pull request creation for every automation except development. Enable pull request comments for QA and review. Disable memories unless later approved.
 
 - Activate one automation: Automations → open it → turn it on.
 - Deactivate one automation: Automations → open it → turn it off.
@@ -126,10 +164,19 @@ Agents may open draft pull requests. They may not merge, push to `main`, deploy,
 
 QA success, review success, and a passing CI run are not merge approval.
 
+## Tests
+
+```bash
+npm run test:agent-workflow
+```
+
+`tests/agentWorkflow.test.mjs` covers claiming, concurrency, rollback, the correction limit, and a simulated lifecycle. It uses a fake GitHub and needs no network.
+
 ## Manual dry run
 
-1. Owner adds `approved` to the trial issue.
+1. Owner replaces `proposed` with `approved` on the trial issue.
 2. Run `/lead-engineering`, then `/development`.
-3. After the draft pull request exists, run `/qa`, then `/code-review`.
-4. Run `/daily-reporting`.
-5. Leave recurring automations off until that dry run looks right.
+3. Run `/qa`.
+4. Run `start-review`, then `/code-review` with the returned pull request and SHA, then record the verdict with `review`.
+5. Run `/daily-reporting`.
+6. Leave recurring automations off until that dry run looks right.
