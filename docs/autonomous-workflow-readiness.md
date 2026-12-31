@@ -267,6 +267,25 @@ The security reviewer reported one High finding on `0807278`.
 | --- | --- | --- |
 | A script path with `$`, a process substitution, stdin, or a startup file skipped inspection. | High | The path is resolved from an earlier assignment, or the command is denied. Process substitutions, stdin scripts, `bash < file`, `--rcfile`, `--init-file`, and `BASH_ENV` are inspected. |
 
+## Curl URL and subshell remediation (2026-12-31)
+
+Bugbot reported two High findings on `4863f76`.
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| `curl --url "$URL"` skipped the write check. | High | A write whose `--url` value is unresolved is denied. |
+| An assignment inside `( ... )` changed the script a later command ran. | High | Commands inside a subshell use a copy of the tracked assignments. A brace group still updates them. |
+
+## Label and spaced-path remediation (2026-12-31)
+
+The security reviewer reported two findings on `4863f76` that the hook can close, and one limitation it cannot.
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| GraphQL and a labels API write could add `approved`. | Medium | Those writes are denied when they add `approved`. |
+| A quoted credential path with a space skipped the secret check. | High | A path with a space is classified the same way as an unquoted path. |
+| Hook scripts live in the agent-writable workspace. | High | Not closed in this change. File-edit tools are not hooked, so a replaced hook script can print allow. Branch protection and withheld credentials remain the hard controls. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.
@@ -286,7 +305,7 @@ The security reviewer reported one High finding on `0807278`.
 
 - If an agent dies while holding a ticket, the ticket stays held until the owner closes the issue.
 - A commit pushed after review does not clear `agent:ready-for-owner`. Compare `reviewedSha` with the head commit before merging.
-- Hooks inspect command text and a readable shell script named by path. They do not see commands run through MCP tools. Branch protection and withheld production credentials are the hard controls.
+- Hooks inspect command text and a readable shell script named by path. They do not see commands run through MCP tools or file edits. The hook scripts themselves live in the workspace. Branch protection and withheld production credentials are the hard controls.
 - A push destination or GraphQL query held in a shell variable is denied, because the hook cannot expand it.
 - The subagent check is a heuristic. Unusual phrasing can slip through or be denied by mistake.
 - Live `subagentStart` and `stop` invocation was not exercised, to avoid starting extra agents. Both are covered by simulated input.

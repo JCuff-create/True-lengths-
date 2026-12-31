@@ -112,7 +112,8 @@ function ansiString(text, start) {
 function parse(text) {
   const commands = [];
   const nested = [];
-  const fresh = () => ({ words: [], inputs: [], bodies: [], outputs: [], outputAppend: [], stdin: [], piped: null, append: false });
+  let subshell = 0;
+  const fresh = () => ({ words: [], inputs: [], bodies: [], outputs: [], outputAppend: [], stdin: [], piped: null, append: false, subshell });
   let cmd = fresh();
   let word = null;
   let quoted = false;
@@ -264,7 +265,12 @@ function parse(text) {
     } else if (c === '&' && text[i + 1] === '>') {
       endWord();
       i += 1;
-    } else if (';&|()'.includes(c)) {
+    } else if (c === '(' || c === ')') {
+      endCmd();
+      subshell = c === '(' ? subshell + 1 : Math.max(0, subshell - 1);
+      cmd.subshell = subshell;
+      i += 1;
+    } else if (';&|'.includes(c)) {
       if (text[i + 1] === c && (c === '|' || c === '&')) { endCmd(); i += 2; continue; }
       endCmd(c === '|');
       i += c === '|' && text[i + 1] === '&' ? 2 : 1;
@@ -769,10 +775,11 @@ function resolveAssigned(target, ctx) {
 }
 
 function noteAssignments(words, ctx) {
-  const name = commandName(words[0] ?? '');
+  const cleaned = words.filter((word) => word !== '{' && word !== '}');
+  const name = commandName(cleaned[0] ?? '');
   const assigns = ['export', 'declare', 'typeset', 'readonly', 'local'].includes(name)
-    ? words.slice(1)
-    : words.length && words.every((word) => /^[A-Za-z_]\w*=/.test(word)) ? words : [];
+    ? cleaned.slice(1)
+    : cleaned.length && cleaned.every((word) => /^[A-Za-z_]\w*=/.test(word)) ? cleaned : [];
   for (const word of assigns) {
     const match = /^([A-Za-z_]\w*)=([\s\S]*)$/.exec(word);
     if (!match) continue;
@@ -1165,6 +1172,7 @@ function checkGraphql(body) {
   if (GQL_PROTECTION.test(body)) return REASONS.protection;
   if (GQL_MERGE.test(body)) return REASONS.prMerge;
   if (/\b(updateRef|deleteRef|createCommitOnBranch|updateRefs)\b/.test(body)) return REASONS.pushMain;
+  if (/\b(addLabelsToLabelable|updateIssue)\b/.test(body) && /\bapproved\b/.test(body)) return REASONS.approve;
   return null;
 }
 
@@ -1384,7 +1392,7 @@ function checkGhApi(args, cmd, ctx) {
 function addsApprovedLabel(args) {
   const text = args.join(' ');
   if (!/(?:^|\s)(?:--add-label(?:=|\s+)|labels(?:\[\])?=)/.test(text) && !args.some((arg) => /\/labels\/?$/.test(arg))) return false;
-  return args.some((arg) => /(^|[=,\s])approved($|[,\s])/.test(arg));
+  return args.some((arg) => /(^|[=,\s"'\[])approved($|[,\s"'\]])/.test(arg));
 }
 
 function checkGh(args, cmd, ctx) {
@@ -1536,8 +1544,10 @@ function checkHttp(name, args, cmd, ctx) {
       const arg = args[i];
       const flagged = arg === '--url' ? args[i + 1] ?? '' : arg.startsWith('--url=') ? arg.slice(6) : '';
       if (flagged) {
-        const host = /^[a-z][a-z0-9+.-]*:\/\/([^/]*)/i.exec(flagged)?.[1];
-        if (host !== undefined && (/[$`]/.test(host) || /github\.com/i.test(flagged))) return uninspectableCommand(ctx);
+        const expanded = /[$`]/.test(flagged) ? expandWriteTarget(flagged) : flagged;
+        if (expanded === null || /[$`]/.test(expanded)) return uninspectableCommand(ctx);
+        const host = /^[a-z][a-z0-9+.-]*:\/\/([^/]*)/i.exec(expanded)?.[1];
+        if (host === undefined || /[$`]/.test(host) || /github\.com/i.test(expanded)) return uninspectableCommand(ctx);
         if (arg === '--url') i += 1;
         continue;
       }
@@ -1570,6 +1580,7 @@ function checkHttp(name, args, cmd, ctx) {
   for (const arg of destinations) {
     const expanded = expandWriteTarget(arg);
     if (expanded === null) return uninspectableCommand(ctx);
+    if (addsApprovedLabel([expanded, text])) return REASONS.approve;
     const reason = /github\.com/i.test(expanded) && checkApiWrite(expanded, text);
     if (reason) return reason;
   }
@@ -1669,7 +1680,7 @@ function isSecretArg(arg) {
     value = value.slice(eq + 1);
   } else if (/^[A-Za-z_][\w.-]*=/.test(value)) value = value.slice(value.indexOf('=') + 1);
   value = value.replace(/^[@<]+/, '');
-  if (!value || /\s/.test(value)) return false;
+  if (!value) return false;
   // Treat `item.key` style property paths as data unless they look like key files.
   if (/\.key$/i.test(value) && !value.includes('/') && !/(priv|server|client|tls|ssl|api|secret|sign|service|ssh|auth|cert)/i.test(value)) return false;
   return isSecretPath(value);
@@ -2145,19 +2156,25 @@ export function checkShell(text, ctx = {}, depth = 0) {
       const reason = checkShell(inner, copyCtx(ctx), depth + 1);
       if (reason) return reason;
     }
+    const scopes = [ctx];
     for (const cmd of commands) {
-      ctx.current = cmd;
-      const reason = checkCommand(cmd.words, cmd, ctx, depth);
+      const wanted = cmd.subshell ?? 0;
+      while (scopes.length - 1 > wanted) scopes.pop();
+      while (scopes.length - 1 < wanted) scopes.push(copyCtx(scopes[scopes.length - 1]));
+      const scope = scopes[scopes.length - 1];
+      scope.current = cmd;
+      scope.line = commands;
+      const reason = checkCommand(cmd.words, cmd, scope, depth);
       if (reason) return reason;
-      noteGitHelpers(cmd.words, ctx);
-      noteAssignments(cmd.words, ctx);
+      noteGitHelpers(cmd.words, scope);
+      noteAssignments(cmd.words, scope);
       const [bin = '', ...args] = unwrap(cmd.words);
       const producer = commandName(bin);
       const remember = (key, record, append) => {
-        const prev = ctx.written.get(key);
-        if (append && prev?.text && record.text) ctx.written.set(key, { text: `${prev.text}\n${record.text}` });
-        else if (append) ctx.written.set(key, { opaque: true });
-        else ctx.written.set(key, record);
+        const prev = scope.written.get(key);
+        if (append && prev?.text && record.text) scope.written.set(key, { text: `${prev.text}\n${record.text}` });
+        else if (append) scope.written.set(key, { opaque: true });
+        else scope.written.set(key, record);
       };
       const printfArgs = producer === 'printf' ? args.filter((a, i) => !(i === 0 && a === '--') && !/^-[a-zA-Z]+$/.test(a)) : args;
       const recordFor = () => {
@@ -2167,7 +2184,7 @@ export function checkShell(text, ctx = {}, depth = 0) {
           return decoded === null ? { opaque: true } : { text: decoded };
         }
         if (producer === 'tee' && cmd.piped) {
-          const got = producerOutput(cmd.piped, cmd, ctx);
+          const got = producerOutput(cmd.piped, cmd, scope);
           return 'text' in got ? { text: got.text } : { opaque: true };
         }
         if (producer === 'cat') {
@@ -2181,10 +2198,10 @@ export function checkShell(text, ctx = {}, depth = 0) {
                 parts.push(text);
                 continue;
               }
-              const written = ctx.written.get(file) ?? ctx.written.get(file.split('/').pop());
+              const written = scope.written.get(file) ?? scope.written.get(file.split('/').pop());
               if (written?.text) { parts.push(written.text); continue; }
               if (written?.opaque) return { opaque: true };
-              const got = readBodyFile(file, cmd, ctx);
+              const got = readBodyFile(file, cmd, scope);
               if (!('text' in got)) return { opaque: true };
               parts.push(got.text);
             }
@@ -2196,7 +2213,7 @@ export function checkShell(text, ctx = {}, depth = 0) {
           return /[$`]/.test(text) ? { opaque: true } : { text };
         }
         if (producer === 'cat') {
-          const got = producerOutput(cmd, cmd, ctx);
+          const got = producerOutput(cmd, cmd, scope);
           return 'text' in got ? { text: got.text } : { opaque: true };
         }
         return { opaque: true };
