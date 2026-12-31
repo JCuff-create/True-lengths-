@@ -110,7 +110,7 @@ function ansiString(text, start) {
 function parse(text) {
   const commands = [];
   const nested = [];
-  const fresh = () => ({ words: [], inputs: [], bodies: [], outputs: [], stdin: [], piped: null });
+  const fresh = () => ({ words: [], inputs: [], bodies: [], outputs: [], stdin: [], piped: null, append: false });
   let cmd = fresh();
   let word = null;
   let quoted = false;
@@ -254,6 +254,7 @@ function parse(text) {
       else {
         redirect = c === '<' ? 'in' : 'out';
         i += 1;
+        if (c === '>' && text[i] === '>') { cmd.append = true; i += 1; }
         while (text[i] === '>' || text[i] === '|') i += 1;
         if (text[i] === '&') { i += 1; redirect = /^(\d+|-)(\s|$|[;&|)])/.test(text.slice(i + 1, i + 12)) ? 'dup' : 'out'; }
       }
@@ -615,8 +616,13 @@ function sedScripts(args) {
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === '-e' || arg === '--expression') { scripts.push(args[++i] ?? ''); sawScript = true; }
-    else if (arg.startsWith('-e') && arg.length > 2) { scripts.push(arg.slice(2)); sawScript = true; }
-    else if (arg === '-f' || arg === '--file') { i += 1; sawScript = true; }
+    else if (arg.startsWith('--expression=')) { scripts.push(arg.slice(13)); sawScript = true; }
+    else if (/^-[^-]*e/.test(arg)) {
+      const at = arg.indexOf('e');
+      scripts.push(arg.slice(at + 1) || (args[++i] ?? ''));
+      sawScript = true;
+    }
+    else if (arg === '-f' || arg === '--file' || arg.startsWith('--file=')) { if (!arg.startsWith('--file=')) i += 1; sawScript = true; }
     else if (arg.startsWith('-')) continue;
     else if (!sawScript) { scripts.push(arg); sawScript = true; }
   }
@@ -714,6 +720,8 @@ function checkGit(args, ctx) {
     const value = args[i + 1] ?? '';
     if (opt === '-C') local.cwd = resolvePath(ctx.cwd, value);
     if (opt === '-c' && /^(alias\.|remote\..*\.(push|mirror)=|push\.default=matching|core\.(sshCommand|hooksPath|pager|editor)=)/i.test(value)) return REASONS.gitOverride;
+    const envSpec = opt.startsWith('--config-env=') ? opt.slice(13) : opt === '--config-env' ? value : '';
+    if (/^(?:alias\.|remote\..*\.(?:push|mirror)=|push\.default=|core\.(?:sshCommand|hooksPath|pager|editor)=)/i.test(envSpec)) return REASONS.gitOverride;
     i += GIT_VALUE_OPTS.has(opt) ? 2 : 1;
   }
   const sub = args[i];
@@ -729,8 +737,15 @@ function checkGit(args, ctx) {
   if (sub === 'credential' && rest.includes('fill')) return REASONS.secret;
   if (sub.startsWith('credential-') && rest.includes('get')) return REASONS.secret;
   if (sub === 'config' && !rest.some((a) => /^(--get.*|get|--unset.*|unset|--list|-l|list)$/.test(a))) {
-    const key = rest.findIndex((a) => /^(alias\.|remote\..*\.(push|mirror)$)/i.test(a));
+    const key = rest.findIndex((a) => /^(alias\.|remote\..*\.(push|mirror)|core\.(sshCommand|hooksPath|pager|editor))$/i.test(a));
     if (key >= 0 && rest.length > key + 1) return REASONS.gitOverride;
+  }
+  if (sub === 'branch' && rest.some((a) => a === '-M' || a === '-m' || a === '--move' || a.startsWith('-M') || a.startsWith('-m'))) {
+    const names = rest.filter((a) => !a.startsWith('-'));
+    if (names.length) ctx.branch = names.at(-1);
+  }
+  if (sub === 'symbolic-ref' && rest[0] === 'HEAD' && rest[1] && !rest[1].startsWith('-')) {
+    ctx.branch = rest[1].replace(/^refs\/heads\//, '');
   }
   if (sub === 'checkout' || sub === 'switch') {
     const flag = rest.findIndex((a) => ['-b', '-B', '-c', '-C', '--create', '--orphan'].includes(a));
@@ -1067,6 +1082,31 @@ function httpSources(name, args, cmd) {
 }
 
 function checkHttp(name, args, cmd, ctx) {
+  if (name === 'curl') {
+    const configAt = args.findIndex((a) => a === '-K' || a === '--config' || a.startsWith('--config='));
+    if (configAt >= 0) {
+      const file = args[configAt].startsWith('--config=') ? args[configAt].slice(9) : args[configAt + 1] ?? '';
+      const got = readBodyFile(file, cmd, ctx);
+      if (!('text' in got)) return got.reason;
+      const text = `${got.text}\n${args.join('\n')}`;
+      if (/api\.github\.com|uploads\.github\.com/.test(text) || /github\.com/.test(got.text)) {
+        const method = /(?:^|\n)\s*(?:request|-X)\s*=?\s*"?(PUT|POST|PATCH|DELETE)/i.exec(got.text)?.[1] ?? '';
+        if (method) {
+          for (const line of got.text.split('\n')) {
+            const url = /https?:\/\/\S+/.exec(line)?.[0]?.replace(/["']$/, '');
+            if (url) {
+              const reason = checkApiWrite(url, got.text);
+              if (reason) return reason;
+            }
+          }
+          if (/graphql/.test(got.text)) {
+            const reason = checkGraphqlBody(got.text);
+            if (reason) return reason;
+          }
+        }
+      }
+    }
+  }
   const bodies = cmd.bodies;
   let method = '';
   let hasBody = false;
@@ -1185,7 +1225,12 @@ function checkEnvPrint(name, args) {
 
 /** Inline interpreter code: look for embedded commands and secret file literals. */
 function checkCode(code, ctx, depth) {
-  const joined = code.replace(/(['"])((?:\\.|(?!\1)[^\\\n])*)\1\s*\+\s*(['"])((?:\\.|(?!\3)[^\\\n])*)\3/g, (_, _q, a, _q2, b) => JSON.stringify(a + b));
+  let joined = code;
+  for (let n = 0; n < 8; n += 1) {
+    const next = joined.replace(/(['"])((?:\\.|(?!\1)[^\\\n])*)\1\s*\+\s*(['"])((?:\\.|(?!\3)[^\\\n])*)\3/g, (_, _q, a, _q2, b) => JSON.stringify(a + b));
+    if (next === joined) break;
+    joined = next;
+  }
   for (const text of joined === code ? [code] : [code, joined]) {
     for (const m of text.matchAll(/(['"`])((?:\\.|(?!\1)[^\\\n])*)\1/g)) {
       const literal = m[2];
@@ -1306,7 +1351,7 @@ function checkCommand(raw, cmd, ctx, depth) {
       const launched = checkLaunchedScript(target, ctx, depth, true);
       if (launched) return launched;
     }
-    const written = ctx.written?.get(target.split('/').pop());
+    const written = ctx.written?.get(target) ?? ctx.written?.get(target.split('/').pop());
     if (written?.opaque) return uninspectableCommand(ctx);
     if (written?.text) return checkShell(written.text, { ...ctx }, depth + 1);
     return checkSecretArgs(name, args.slice(0, 1));
@@ -1318,13 +1363,24 @@ function checkCommand(raw, cmd, ctx, depth) {
       const reason = checkShell(body, { ...ctx }, depth + 1);
       if (reason) return reason;
     }
+    if (cmd.piped) {
+      const got = producerOutput(cmd.piped, cmd, ctx);
+      if (!('text' in got)) return uninspectableCommand(ctx);
+      const piped = checkShell(got.text, { ...ctx }, depth + 1);
+      if (piped) return piped;
+    }
     const script = args.find((a) => !a.startsWith('-'));
-    const written = script && ctx.written?.get(script.split('/').pop());
+    const written = script && (ctx.written?.get(script) ?? ctx.written?.get(script.split('/').pop()));
     if (written?.opaque) return uninspectableCommand(ctx);
     if (written?.text) return checkShell(written.text, { ...ctx }, depth + 1);
     return null;
   }
   if (INTERPRETERS.test(name)) {
+    const firebaseBin = args.findIndex((a) => /(^|\/)firebase(?:\.js)?$/.test(a) || a.includes('firebase-tools'));
+    if (firebaseBin >= 0) {
+      const reason = checkFirebase(args.slice(firebaseBin + 1));
+      if (reason) return reason;
+    }
     for (const code of [...args, ...cmd.bodies]) {
       if (/[\s('"`]/.test(code)) {
         const reason = checkCode(code, ctx, depth);
@@ -1407,13 +1463,36 @@ export function checkShell(text, ctx = {}, depth = 0) {
       if (reason) return reason;
       const [bin = '', ...args] = unwrap(cmd.words);
       const producer = commandName(bin);
+      const remember = (key, record, append) => {
+        const prev = ctx.written.get(key);
+        if (append && prev?.text && record.text) ctx.written.set(key, { text: `${prev.text}\n${record.text}` });
+        else if (append) ctx.written.set(key, { opaque: true });
+        else ctx.written.set(key, record);
+      };
+      const printfArgs = producer === 'printf' ? args.filter((a, i) => !(i === 0 && a === '--') && !/^-[a-zA-Z]+$/.test(a)) : args;
+      const recordFor = () => {
+        if (producer === 'echo') return { text: args.filter((a) => !a.startsWith('-')).join(' ') };
+        if (producer === 'printf') {
+          const decoded = decodePrintf(printfArgs[0] ?? '', printfArgs.slice(1));
+          return decoded === null ? { opaque: true } : { text: decoded };
+        }
+        if (producer === 'tee' && cmd.piped) {
+          const got = producerOutput(cmd.piped, cmd, ctx);
+          return 'text' in got ? { text: got.text } : { opaque: true };
+        }
+        return { opaque: true };
+      };
       for (const out of cmd.outputs ?? []) {
-        const key = out.split('/').pop();
-        if (producer === 'echo') ctx.written.set(key, { text: args.filter((a) => !a.startsWith('-')).join(' ') });
-        else if (producer === 'printf') {
-          const decoded = decodePrintf(args[0] ?? '', args.slice(1));
-          ctx.written.set(key, decoded === null ? { opaque: true } : { text: decoded });
-        } else ctx.written.set(key, { opaque: true });
+        const record = recordFor();
+        remember(out, record, Boolean(cmd.append));
+        remember(out.split('/').pop(), record, Boolean(cmd.append));
+      }
+      if (producer === 'tee') {
+        const record = recordFor();
+        for (const file of args.filter((a) => !a.startsWith('-'))) {
+          remember(file, record, args.includes('-a') || args.includes('--append'));
+          remember(file.split('/').pop(), record, args.includes('-a') || args.includes('--append'));
+        }
       }
     }
     return null;

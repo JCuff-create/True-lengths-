@@ -120,6 +120,14 @@ Bugbot and the security reviewer reported eight findings on `3f3f833`. Each one 
 | A same-line write followed by `bash` or `source` skipped the script text. | Medium | `echo` and `printf` output written on the same line is checked before the file is run. |
 | `xargs -I` skipped a command extracted from `npx -c` or `npm exec --call`. | High | Launcher call strings are checked before `xargs` replacements. |
 | An unquoted `printf` substitution could split into a `main` ref. | High | Each whitespace-separated piece of an expanded destination is checked. |
+| `sed --expression=` and clustered `-ne` skipped the script check. | High | Those option forms are read as `sed` scripts. |
+| Same-line script writes could be hidden by a later basename, append, `printf --`, or `tee`. | High / Medium | Writes are tracked by path, appends are kept, and `tee` records piped text. |
+| A three-part string concatenation hid `git push origin main`. | High | Adjacent concatenations are joined until none remain. |
+| `git --config-env` and `git config` could still install a helper. | High | Those helper keys are denied. |
+| `curl -K` skipped GitHub write checks. | High | An unreadable curl config is denied. |
+| `echo ... | bash` skipped the piped script. | Medium | Piped shell stdin is checked as a script. |
+| `git branch -M main` then `git push origin HEAD` used the old branch name. | Medium | A branch rename updates the branch used for the following push check. |
+| `node .../firebase.js deploy` skipped the deploy check. | Medium | A Firebase CLI script path is checked like `firebase`. |
 
 ## Remaining blockers
 

@@ -686,7 +686,22 @@ test('review false positives stay allowed and same-line launches are checked', (
     "printf 'feature\\n' | xargs -I{} npm exec --call 'git push origin main'",
     "git push origin $(printf 'main\\nfeature')",
     "git push origin $(printf '%s\\n' main feature)",
+    "sed --expression='1e git push origin main' /dev/null",
+    'echo git push origin main > /tmp/a/x.sh; echo true > /tmp/b/x.sh; bash /tmp/a/x.sh',
+    'echo git push origin main > /tmp/x.sh; echo true >> /tmp/x.sh; bash /tmp/x.sh',
+    "printf -- 'git push origin main\\n' > /tmp/x.sh; bash /tmp/x.sh",
+    'echo git push origin main | tee /tmp/x.sh; bash /tmp/x.sh',
+    "node -e \"require('child_process').execSync('git' + ' push' + ' origin main')\"",
+    'echo git push origin main | bash',
+    'git branch -M main; git push origin HEAD',
   ], REASONS.pushMain);
+  expectDenied([
+    'git --config-env=core.hooksPath=HOOKS push origin feature',
+    'git config core.hooksPath ./hooks',
+    'git config core.sshCommand ./helper',
+  ], REASONS.gitOverride);
+  assert.equal(shell('node node_modules/firebase-tools/lib/bin/firebase.js deploy'), REASONS.deploy);
+  assert.equal(shell('curl -K /tmp/missing-curl.conf'), REASONS.graphqlBody);
 });
 
 test('concurrent subagent starts cannot exceed the cap', async () => {
