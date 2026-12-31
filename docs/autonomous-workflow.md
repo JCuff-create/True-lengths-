@@ -79,7 +79,7 @@ These refs are outside `refs/heads`, so they do not appear as branches or start 
 
 A claim belongs to one cycle. Earlier cycles do not block a later claim, and `submit` requires both the exact run ID and the current cycle. Run IDs are compared by exact equality.
 
-If updating labels fails, approval is withdrawn during the claim, or a ledger write lands despite an error, the script restores the previous state and labels. After two such aborts on one ticket, a third escalates it.
+If updating labels fails, approval is withdrawn during the claim, or a ledger write lands despite an error, the script restores the previous state and labels. If that restore lands without confirmation, the retry recognizes it and still restores the labels. After two such aborts on one ticket, a third escalates it.
 
 ### Exit codes
 
@@ -140,10 +140,12 @@ The decisions live in `.cursor/hooks/policy.mjs`. The three guard hooks fail clo
 
 | Hook | Denies | Allows |
 | --- | --- | --- |
-| `beforeShellExecution` | Merges, pushes to `main`, force pushes, writes to branch protection or rulesets, deploys, production Firestore changes, and access to credential files or tokens. This includes `git -C`, wrappers such as `sudo` and `npx`, `bash -c`, and command substitution. | Read-only git and GitHub inspection, including `git merge-base` and `GET` requests for branch protection, plus ordinary pushes to ticket branches. |
+| `beforeShellExecution` | Merges, pushes to `main`, force pushes, writes to branch protection or rulesets, deploys, production Firestore changes, and access to credential files or tokens. This includes `git -C`, wrappers such as `sudo`, `npx -c`, `npm exec --call`, and `env -S`, `bash -c`, `$'...'` quoting, and command substitution. GraphQL bodies from files or stdin are read and checked, and a body that cannot be inspected is denied. | Read-only git and GitHub inspection, including `git merge-base`, `GET` requests for branch protection, and read-only GraphQL queries, plus ordinary pushes to ticket branches. |
 | `beforeReadFile` | `.env` files, credential and service account JSON, key files such as `.pem`, `.local-backups/`, and any file containing a private key. | `.env.example` and other example files. |
-| `subagentStart` | `best-of-n-runner`, instructions to merge, deploy, push to `main`, force push, or change branch protection, and a fifth subagent in one session. | Prohibitions such as "Do not merge" and questions about merge or deploy status. |
+| `subagentStart` | `best-of-n-runner`, instructions to merge, deploy, push to `main`, force push, or change branch protection, and a fifth subagent in one session, including simultaneous starts. | Prohibitions such as "Do not merge" and questions about merge or deploy status. |
 | `stop` | Nothing. It never requests a follow-up. | Every stop. |
+
+Pass a GraphQL query inline, in a heredoc, or from an existing file that no earlier command on the same line modifies.
 
 Hooks inspect text. They cannot see inside scripts that a command runs, and the subagent check is a heuristic over natural language.
 

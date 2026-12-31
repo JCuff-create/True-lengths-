@@ -333,6 +333,78 @@ test('a transient cleanup failure is retried', async () => {
   assert.deepEqual(t.labels(), ['agent:queued']);
 });
 
+/** Fails one label add, then lets the next rollback write land without confirming it. */
+function unconfirmedRollback(t, label, afterLanding) {
+  let armed = true;
+  t.hooks.before = (...args) => { if (armed && isAdd(label)(...args)) { armed = false; throw new Error('injected'); } };
+  return createWorkflow({
+    ...t.backend,
+    appendEntry: async (seq, entry) => {
+      const written = await t.backend.appendEntry(seq, entry);
+      if (written && entry.event.type === 'rollback') {
+        await afterLanding?.();
+        throw new Error('outcome unknown');
+      }
+      return written;
+    },
+  }, config);
+}
+
+test('a rollback that landed without confirmation is recognized on retry', async () => {
+  const t = setup();
+  await t.assign();
+  const before = t.writes();
+  const flow = unconfirmedRollback(t, 'agent:in-progress');
+  await assert.rejects(flow.claim(10, 'dev-1'), refused('CLAIM_ABORTED'));
+  assert.equal(t.writes(), before + 2);
+  assert.equal((await t.ticket()).aborts, 1);
+  assert.deepEqual(t.labels(), ['agent:queued']);
+  const claimed = await t.flow.claim(10, 'dev-2');
+  assert.equal(claimed.holder, 'dev-2');
+  assert.equal('abortedLockId' in claimed, false);
+});
+
+test('an unconfirmed rollback is recognized after another run takes the ticket', async () => {
+  const t = setup();
+  const flow = unconfirmedRollback(t, 'agent:queued', () => t.assign());
+  await assert.rejects(flow.assign(10, 'lead-0', { files: 'src/f10.ts' }), refused('CLAIM_ABORTED'));
+  assert.equal((await t.ticket()).assignedBy, 'lead-1');
+  assert.deepEqual(t.labels(), ['agent:queued']);
+
+  const again = unconfirmedRollback(t, 'agent:in-progress', async () => { await t.flow.sync(10); await t.flow.claim(10, 'dev-2'); });
+  await assert.rejects(again.claim(10, 'dev-1'), refused('CLAIM_ABORTED'));
+  assert.equal((await t.ticket()).holder, 'dev-2');
+  assert.deepEqual(t.labels(), ['agent:in-progress']);
+});
+
+test('an unconfirmed rollback that escalates still notifies the owner', async () => {
+  const t = setup();
+  await t.assign();
+  for (let i = 0; i <= config.maxClaimAborts; i += 1) {
+    await assert.rejects(unconfirmedRollback(t, 'agent:in-progress').claim(10, `dev-${i}`), refused('CLAIM_ABORTED'));
+  }
+  assert.equal((await t.ticket()).state, 'escalated');
+  assert.deepEqual(t.labels(), ['agent:blocked', 'agent:needs-owner']);
+  assert.deepEqual(t.state.issues[10].assignees, [config.owner]);
+});
+
+test('a rollback retry still reports a lock taken by someone else', async () => {
+  const t = setup();
+  await t.assign();
+  let armed = true;
+  t.hooks.before = (...args) => { if (armed && isAdd('agent:in-progress')(...args)) { armed = false; throw new Error('injected'); } };
+  const flow = createWorkflow({
+    ...t.backend,
+    appendEntry: async (seq, entry) => {
+      if (entry.event.type !== 'rollback') return t.backend.appendEntry(seq, entry);
+      await t.flow.escalate(10, 'dev-1', { note: 'stop' });
+      throw new Error('outcome unknown');
+    },
+  }, config);
+  await assert.rejects(flow.claim(10, 'dev-1'), (error) => error.code === 'ROLLBACK_FAILED' && /no longer held/.test(error.message));
+  assert.equal((await t.ticket()).state, 'escalated');
+});
+
 test('the assignment scope reaches the claiming run', async () => {
   const t = setup();
   t.hooks.before = (method, path) => { if (path.endsWith('/comments')) throw new Error('injected'); };

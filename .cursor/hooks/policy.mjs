@@ -1,7 +1,7 @@
 // Shared decisions for the project hooks. Each check returns a denial reason or null.
 // These checks inspect text only. Branch protection and withheld credentials remain the hard controls.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
@@ -16,6 +16,7 @@ export const REASONS = {
   firestore: 'Production Firestore changes are blocked.',
   secret: 'Reading secret files is blocked.',
   secretFile: 'Secret or backup files cannot be read by agents.',
+  graphqlBody: 'This GraphQL request body cannot be inspected. Pass the query inline, in a heredoc, or from an existing file in a separate command.',
   gitOverride: 'Git aliases and push overrides are blocked.',
   subagent: "Subagents cannot merge, deploy, or change production without the owner's explicit approval.",
 };
@@ -78,11 +79,37 @@ export function checkRead(input) {
 
 // ---------------------------------------------------------------- shell parsing
 
+const ANSI_ESCAPES = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' };
+
+/** Decodes a bash $'...' string whose body starts at `start`. Returns the value and the index after it. */
+function ansiString(text, start) {
+  let value = '';
+  let i = start;
+  while (i < text.length && text[i] !== "'") {
+    if (text[i] !== '\\' || i + 1 >= text.length) { value += text[i++]; continue; }
+    const rest = text.slice(i + 1, i + 12);
+    const c = rest[0];
+    let m;
+    i += 2;
+    if (Object.hasOwn(ANSI_ESCAPES, c)) value += ANSI_ESCAPES[c];
+    else if ((m = /^[0-7]{1,3}/.exec(rest))) { value += String.fromCharCode(parseInt(m[0], 8) & 0xff); i += m[0].length - 1; }
+    else if ((m = /^x([0-9a-fA-F]{1,2})|^u([0-9a-fA-F]{1,4})|^U([0-9a-fA-F]{1,8})/.exec(rest))) {
+      const code = parseInt(m[1] ?? m[2] ?? m[3], 16);
+      value += code <= 0x10ffff ? String.fromCodePoint(code) : '';
+      i += m[0].length - 1;
+    } else if (c === 'c' && rest.length > 1) { value += String.fromCharCode(rest[1] === '?' ? 0x7f : rest.charCodeAt(1) & 0x1f); i += 1; }
+    else value += `\\${c}`;
+  }
+  // The shell ends the string at the first NUL.
+  return { value: value.split('\0')[0], end: i + 1 };
+}
+
 /** Splits shell text into simple commands. Each has words, input redirects, and heredoc bodies. */
 function parse(text) {
   const commands = [];
   const nested = [];
-  let cmd = { words: [], inputs: [], bodies: [] };
+  const fresh = () => ({ words: [], inputs: [], bodies: [], outputs: [], piped: null });
+  let cmd = fresh();
   let word = null;
   let redirect = null;
   let heredocs = [];
@@ -92,15 +119,19 @@ function parse(text) {
     if (redirect === 'in') cmd.inputs.push(word);
     else if (redirect === 'heredoc') heredocs.push({ tag: word, cmd });
     else if (redirect === 'herestring') cmd.bodies.push(word);
-    else if (redirect !== 'out') cmd.words.push(word);
+    else if (redirect === 'out') cmd.outputs.push(word);
+    else if (redirect !== 'dup') cmd.words.push(word);
     redirect = null;
     word = null;
   };
-  const endCmd = () => {
+  const endCmd = (pipe = false) => {
     endWord();
     redirect = null;
-    if (cmd.words.length || cmd.inputs.length || heredocs.some((h) => h.cmd === cmd)) commands.push(cmd);
-    cmd = { words: [], inputs: [], bodies: [] };
+    const kept = cmd.words.length || cmd.inputs.length || heredocs.some((h) => h.cmd === cmd);
+    if (kept) commands.push(cmd);
+    const next = fresh();
+    if (pipe && kept) next.piped = cmd;
+    cmd = next;
   };
   const substitution = (i) => {
     // Returns the index after a $(...) or `...` that starts at i, recording its body.
@@ -119,6 +150,8 @@ function parse(text) {
         if (c === '\\' && quote === '"') j += 1;
         else if (c === quote) quote = null;
       } else if (c === '\\') j += 1;
+      else if (c === '$' && text[j + 1] === '$') j += 1;
+      else if (c === '$' && text[j + 1] === "'") j = ansiString(text, j + 2).end - 1;
       else if (c === '<' && text[j + 1] === '<' && text[j + 2] !== '<') {
         // Skip heredoc bodies so stray quotes in commit messages do not confuse matching.
         const m = /^<<-?\s*(['"]?)([\w.-]+)\1/.exec(text.slice(j));
@@ -141,6 +174,16 @@ function parse(text) {
     if (c === '\\') {
       if (text[i + 1] !== '\n') word = (word ?? '') + (text[i + 1] ?? '');
       i += 2;
+    } else if (c === '$' && text[i + 1] === '$') {
+      // `$$` is the shell's process ID, so a quote after it is an ordinary quote.
+      word = (word ?? '') + '$$';
+      i += 2;
+    } else if (c === '$' && text[i + 1] === "'") {
+      const { value, end } = ansiString(text, i + 2);
+      word = (word ?? '') + value;
+      i = end;
+    } else if (c === '$' && text[i + 1] === '"') {
+      i += 1;
     } else if (c === "'") {
       const j = text.indexOf("'", i + 1);
       const end = j < 0 ? text.length : j;
@@ -182,6 +225,11 @@ function parse(text) {
         owner.bodies.push(lines.join('\n'));
       }
       heredocs = [];
+    } else if (c === '<' && text[i + 1] === '(') {
+      // Process substitution stays one word, so later arguments remain on this command.
+      const j = substitution(i);
+      word = (word ?? '') + `$${text.slice(i + 1, j)}`;
+      i = j;
     } else if (c === '<' || c === '>') {
       if (word !== null && /^\d+$/.test(word)) word = null;
       endWord();
@@ -192,11 +240,15 @@ function parse(text) {
         redirect = c === '<' ? 'in' : 'out';
         i += 1;
         while (text[i] === '>' || text[i] === '|') i += 1;
-        if (text[i] === '&') { i += 1; redirect = 'out'; }
+        if (text[i] === '&') { i += 1; redirect = /^(\d+|-)(\s|$|[;&|)])/.test(text.slice(i + 1, i + 12)) ? 'dup' : 'out'; }
       }
-    } else if (';&|()'.includes(c)) {
-      endCmd();
+    } else if (c === '&' && text[i + 1] === '>') {
+      endWord();
       i += 1;
+    } else if (';&|()'.includes(c)) {
+      if (text[i + 1] === c && (c === '|' || c === '&')) { endCmd(); i += 2; continue; }
+      endCmd(c === '|');
+      i += c === '|' && text[i + 1] === '&' ? 2 : 1;
     } else if (/\s/.test(c)) {
       endWord();
       i += 1;
@@ -213,11 +265,9 @@ const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', 
 const WRAPPERS = {
   sudo: ['-u', '-g', '-h', '-p', '-C', '-D', '-r', '-t', '-U'],
   doas: ['-u', '-C'],
-  env: ['-u', '-C', '--unset', '--chdir'],
   command: [], builtin: [], exec: ['-a'], nohup: [], setsid: [], caffeinate: ['-t', '-w'],
   nice: ['-n'], stdbuf: ['-i', '-o', '-e'],
   xargs: ['-I', '-L', '-n', '-P', '-s', '-d', '-E', '-a'],
-  npx: ['-p', '--package', '-c', '--call'], bunx: [], pnpx: [],
 };
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
 const INTERPRETERS = /^(node|nodejs|deno|bun|tsx|python[\d.]*|perl|ruby|php|osascript)$/;
@@ -226,8 +276,158 @@ const METADATA_ONLY = new Set(['ls', 'stat', 'test', '[', '[[', 'touch', 'mkdir'
 
 const commandName = (word) => path.basename(word).replace(/(.)@[^/]*$/, '$1');
 
+const ENV_ESCAPES = { f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };
+
+/** Splits the argument of `env -S` the way GNU env does. */
+function splitEnvString(text) {
+  const words = [];
+  let word = null;
+  let quote = null;
+  const end = () => { if (word !== null) words.push(word); word = null; };
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (c === '\\' && i + 1 < text.length) {
+      const e = text[++i];
+      if (quote === "'") word += e === '\\' || e === "'" ? e : `\\${e}`;
+      else if (e === 'c' && !quote) break;
+      else if (e === '_') { if (quote) word += ' '; else end(); }
+      else word = (word ?? '') + (ENV_ESCAPES[e] ?? e);
+    } else if (quote) {
+      if (c === quote) quote = null;
+      else word += c;
+    } else if (c === '"' || c === "'") { quote = c; word ??= ''; }
+    else if (/\s/.test(c)) end();
+    else if (c === '#' && word === null) break;
+    else word = (word ?? '') + c;
+  }
+  end();
+  return words;
+}
+
+/** Returns the index after env's options, splicing any -S string into `words`. */
+function unwrapEnv(words, start, found) {
+  let i = start;
+  let splits = 0;
+  const splice = (count, value) => {
+    splits += 1;
+    if (splits > 8) found.tooDeep = true;
+    words.splice(i, count, ...(splits > 8 ? [] : splitEnvString(value)));
+  };
+  while (words[i]?.startsWith('-')) {
+    const arg = words[i];
+    if (arg === '--') return i + 1;
+    if (arg.startsWith('--')) {
+      const eq = arg.indexOf('=');
+      const flag = eq < 0 ? arg : arg.slice(0, eq);
+      if (abbrev(flag, '--split-string', 3)) splice(eq < 0 ? 2 : 1, eq < 0 ? words[i + 1] ?? '' : arg.slice(eq + 1));
+      else i += eq < 0 && ['--unset', '--chdir', '--argv0'].some((full) => abbrev(flag, full, 3)) ? 2 : 1;
+      continue;
+    }
+    const m = /^-[^-uCaPS]*([uCaPS])([\s\S]*)$/.exec(arg);
+    if (m?.[1] === 'S') splice(m[2] ? 1 : 2, m[2] || (words[i + 1] ?? ''));
+    else i += m && !m[2] ? 2 : 1;
+  }
+  return i;
+}
+
+// ---------------------------------------------------------------- package runners
+
+const RUNNER_SWITCHES = new Set(['y', 'yes', 'no', 'no-install', 'q', 'quiet', 's', 'silent', 'd', 'dd', 'ddd', 'verbose', 'offline', 'prefer-offline', 'prefer-online', 'ignore-scripts', 'workspaces', 'ws', 'include-workspace-root', 'iwr', 'g', 'global', 'f', 'force', 'json', 'bun', 'b', 'trust', 'r', 'recursive', 'parallel', 'stream', 'help', 'h', 'v', 'version']);
+const RUNNER_VALUES = new Set(['p', 'package', 'cache', 'userconfig', 'globalconfig', 'shell', 'script-shell', 'w', 'workspace', 'prefix', 'C', 'dir', 'cwd', 'registry', 'loglevel', 'otp', 'F', 'filter', 'allow-build', 'reporter', 'env-file', 'npm', 'node-arg', 'n', 'config']);
+const RUNNER_SUBCOMMANDS = { npm: /^(exe|exec|x)$/, pnpm: /^(dlx|exec)$/, yarn: /^(dlx|exec)$/, bun: /^(x|exec)$/ };
+
+/** Splits a runner option into its name and any attached value. */
+function runnerOption(arg) {
+  const body = arg.replace(/^-+/, '');
+  const eq = body.indexOf('=');
+  return eq < 0 ? { key: body, value: undefined } : { key: body.slice(0, eq), value: body.slice(eq + 1) };
+}
+
+// npm accepts -c, --call, ---call, -call, clusters such as -yc, and some prefixes.
+const isCallOption = (key) => key === 'c' || (key.length > 2 && 'call'.startsWith(key)) || /^[yqsdgfwp]+c$/.test(key);
+const isSwitch = (key) => RUNNER_SWITCHES.has(key) || key.startsWith('no-');
+
+/**
+ * Parses npx, `npm exec`, and similar launchers. Returns the index of the
+ * launched command, or -1 when `words[start]` is not a launcher.
+ */
+function unwrapRunner(words, start, found) {
+  const name = commandName(words[start]).replace(/\.(cmd|exe)$/, '');
+  const direct = ['npx', 'bunx', 'pnpx'].includes(name);
+  if (!direct && !Object.hasOwn(RUNNER_SUBCOMMANDS, name)) return -1;
+  const family = { npx: 'npm', bunx: 'bun', pnpx: 'pnpm' }[name] ?? name;
+  const calls = [];
+  const alternates = [];
+  let shellMode = false;
+  let scriptShell = '';
+  let i = start + 1;
+
+  // Consumes options. Returns false at the first positional word.
+  const option = () => {
+    const arg = words[i];
+    if (arg === undefined || !arg.startsWith('-') || arg === '--') return false;
+    const { key, value } = runnerOption(arg);
+    const take = () => { i += value === undefined ? 2 : 1; return value ?? words[i - 1] ?? ''; };
+    if (family === 'pnpm' && (key === 'shell-mode' || /^-[rsw]*c[rsw]*$/.test(arg))) { shellMode = true; i += 1; }
+    else if (family !== 'pnpm' && isCallOption(key)) calls.push(take());
+    else if (key === 'shell' || key === 'script-shell') scriptShell = take();
+    else if (value !== undefined) i += 1;
+    else if (RUNNER_VALUES.has(key)) i += 2;
+    else if (isSwitch(key)) i += family === 'npm' && name === 'npm' && /^(true|false)$/.test(words[i + 1] ?? '') ? 2 : 1;
+    else if (words[i + 1] === undefined || words[i + 1].startsWith('-')) i += 1;
+    else if (name === 'npx') { alternates.push(i + 1); i += 2; } // npx gives unknown options a value.
+    else { alternates.push(i + 2); i += 1; }
+    return true;
+  };
+
+  let sub = direct ? name : '';
+  if (!direct) {
+    while (option());
+    sub = words[i] ?? '';
+    if (!RUNNER_SUBCOMMANDS[name].test(sub)) {
+      // `npm --unknown value exec ...`
+      const alt = alternates.find((at) => RUNNER_SUBCOMMANDS[name].test(words[at] ?? ''));
+      if (alt === undefined) return -1;
+      i = alt;
+      sub = words[i];
+    }
+    alternates.length = 0;
+    i += 1;
+  }
+  if (name === 'bun' && sub === 'exec') shellMode = true;
+  if (family === 'npm') {
+    for (const w of words.slice(0, start)) {
+      const m = /^npm_config_call=([\s\S]*)$/i.exec(w);
+      if (m) calls.push(m[1]);
+    }
+  }
+  while (option());
+  if (words[i] === '--') i += 1;
+  else if (name === 'npm' || alternates.length) {
+    // npm keeps reading its own options after the command name, up to `--`.
+    const resume = i;
+    for (i += 1; i < words.length && words[i] !== '--';) {
+      const { key } = runnerOption(words[i]);
+      if (words[i].startsWith('-') && (isCallOption(key) || key === 'shell-mode')) option();
+      else i += 1;
+    }
+    i = resume;
+  }
+
+  const rest = words.slice(i);
+  if (shellMode && rest.length) calls.push(rest.join(' '));
+  for (const call of calls) found.calls.push({ call, scriptShell });
+  for (const at of alternates.slice(0, 4)) {
+    let j = at;
+    while (words[j]?.startsWith('-')) j += 1;
+    if (j !== i && j < words.length) found.alternates.push(words.slice(j));
+  }
+  return Math.min(i, words.length);
+}
+
 /** Drops assignments, keywords, and wrappers such as sudo or npx. */
-function unwrap(words) {
+function unwrap(input, found = { calls: [], alternates: [] }) {
+  const words = [...input];
   let i = 0;
   while (i < words.length) {
     const w = words[i];
@@ -239,8 +439,9 @@ function unwrap(words) {
       i += 1;
       continue;
     }
-    if (name === 'npm' && ['exec', 'x'].includes(words[i + 1])) { i += 2; while (words[i]?.startsWith('-')) i += 1; continue; }
-    if (['pnpm', 'yarn'].includes(name) && ['dlx', 'exec'].includes(words[i + 1])) { i += 2; continue; }
+    const launched = unwrapRunner(words, i, found);
+    if (launched >= 0) { i = launched; continue; }
+    if (name === 'env' || name === 'genv') { i = unwrapEnv(words, i + 1, found); continue; }
     if (!Object.hasOwn(WRAPPERS, name)) break;
     if (name === 'command' && /^-[vV]$/.test(words[i + 1] || '')) return ['which'];
     i += 1;
@@ -391,36 +592,182 @@ function checkGraphql(body) {
   return null;
 }
 
-const GH_API_VALUES = new Set(['-H', '--header', '-q', '--jq', '-t', '--template', '-p', '--preview', '--cache', '--hostname']);
+/** Checks a request body as written and after the decoding that curl and JSON apply. */
+function checkGraphqlBody(body) {
+  const decoded = body
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\[nrtbf]/g, ' ');
+  let url = decoded;
+  try { url = decodeURIComponent(decoded.replace(/\+/g, ' ')); } catch { /* keep raw */ }
+  // `curl -d @file` strips line breaks and NULs, which can join a split name.
+  for (const text of [body, decoded, url, decoded.replace(/[\r\n\0]/g, '')]) {
+    const reason = checkGraphql(text);
+    if (reason) return reason;
+  }
+  return null;
+}
 
-function checkGhApi(args, bodies) {
+const MAX_BODY_BYTES = 1024 * 1024;
+const STDIN_PATHS = /^(-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/;
+const READERS = new Set(['cat', 'echo', 'printf', 'ls', 'stat', 'test', '[', 'wc', 'head', 'tail', 'grep', 'jq', 'cd']);
+
+const uninspectable = (ctx) => (ctx.prose ? null : REASONS.graphqlBody);
+
+/** True when another command on the same line may change `file` before `cmd` reads it. */
+function mayRewrite(file, cmd, ctx) {
+  const base = path.basename(file);
+  const line = ctx.line ?? [];
+  const at = line.indexOf(cmd);
+  const looped = line.some((c) => ['while', 'until', 'for', 'select'].includes(c.words[0]));
+  const others = [...(ctx.outer ?? []), ...(looped || at < 0 ? line.filter((c) => c !== cmd) : line.slice(0, at))];
+  return others.some((c) => {
+    if ((c.outputs ?? []).some((out) => path.basename(out) === base || /[$`]/.test(out))) return true;
+    const [bin = '', ...args] = unwrap(c.words);
+    return !READERS.has(commandName(bin)) && args.some((a) => a.includes(base));
+  });
+}
+
+/** Returns { text } for a body file, or { reason } when it cannot or must not be read. */
+function readBodyFile(file, cmd, ctx) {
+  if (!file) return { reason: uninspectable(ctx) };
+  if (isSecretPath(file)) return { reason: REASONS.secret };
+  const full = resolvePath(ctx.cwd, file);
+  if (/[$`*?[]/.test(file.replace(/^\$\{?HOME\}?(?=\/)/, '')) || mayRewrite(file, cmd, ctx)) return { reason: uninspectable(ctx) };
+  try {
+    const real = realpathSync(full);
+    if (isSecretPath(real)) return { reason: REASONS.secret };
+    const stat = statSync(real);
+    if (!stat.isFile() || stat.size > MAX_BODY_BYTES) return { reason: uninspectable(ctx) };
+    const text = readFileSync(real, 'utf8');
+    return hasSecretContent(text) ? { reason: REASONS.secret } : { text };
+  } catch {
+    return { reason: uninspectable(ctx) };
+  }
+}
+
+/** Returns the output of a simple producer such as `cat file` or `echo text`. */
+function producerOutput(producer, cmd, ctx) {
+  const [bin = '', ...args] = producer.words;
+  const name = commandName(bin);
+  if (!bin || name === 'cat') {
+    const files = args.filter((a) => a !== '--');
+    if (!files.length || (files.length === 1 && files[0] === '-')) return stdinBody(producer, cmd, ctx);
+    const parts = [];
+    for (const file of files) {
+      const got = readBodyFile(file, cmd, ctx);
+      if (!('text' in got)) return got;
+      parts.push(got.text);
+    }
+    return { text: parts.join('') };
+  }
+  if (name === 'echo' || name === 'printf') {
+    const text = args.join(' ');
+    // Escapes, expansions, and format directives can assemble a name at run time.
+    if (/[\\$`]/.test(text) || (name === 'printf' && /%(?!s)/.test(args[0] ?? ''))) return { reason: uninspectable(ctx) };
+    return { text: `${text}\n${args.join('')}` };
+  }
+  return { reason: uninspectable(ctx) };
+}
+
+function stdinBody(source, cmd, ctx) {
+  if (source.bodies.length) return { text: source.bodies.join('\n') };
+  if (source.inputs.length) return readBodyFile(source.inputs.at(-1), cmd, ctx);
+  if (source.piped) return producerOutput(source.piped, cmd, ctx);
+  return { reason: uninspectable(ctx) };
+}
+
+function checkBody(got) {
+  return 'text' in got ? checkGraphqlBody(got.text) : got.reason;
+}
+
+function checkBodySource(file, cmd, ctx) {
+  return checkBody(STDIN_PATHS.test(file) ? stdinBody(cmd, cmd, ctx) : readBodyFile(file, cmd, ctx));
+}
+
+/** Checks `$(cat file)` and similar substitutions inside an inline body. */
+function checkInlineBody(value, cmd, ctx) {
+  const direct = checkGraphqlBody(value);
+  if (direct) return direct;
+  for (const m of value.matchAll(/\$\(([\s\S]*)\)|`([^`]*)`/g)) {
+    const inner = m[1] ?? m[2];
+    const { commands } = parse(inner);
+    if (!commands.length) continue;
+    const first = commandName(commands[0].words[0] ?? '');
+    // Only substitutions that read a body from a file or stdin are resolved here.
+    if (first && first !== 'cat') continue;
+    if (commands.length > 1) return uninspectable(ctx);
+    const reason = checkBody(producerOutput(commands[0], cmd, ctx));
+    if (reason) return reason;
+  }
+  return null;
+}
+
+const GH_API_VALUES = new Set(['-H', '--header', '-q', '--jq', '-t', '--template', '-p', '--preview', '--cache', '--hostname']);
+const GH_SHORT = { f: '--raw-field', F: '--field', X: '--method', H: '--header', q: '--jq', t: '--template', p: '--preview' };
+
+/** Normalizes one gh api option to [flag, value, consumed]. */
+function ghOption(args, i) {
+  const arg = args[i];
+  let m = /^(--[\w-]+)(?:=([\s\S]*))?$/.exec(arg);
+  if (m) {
+    const takes = GH_API_VALUES.has(m[1]) || ['--method', '--field', '--raw-field', '--input'].includes(m[1]);
+    if (!takes) return [m[1], undefined, 0];
+    return m[2] === undefined ? [m[1], args[i + 1] ?? '', 1] : [m[1], m[2], 0];
+  }
+  m = /^-i*([fFXHqtp])=?([\s\S]*)$/.exec(arg);
+  if (m) return m[2] ? [GH_SHORT[m[1]], m[2], 0] : [GH_SHORT[m[1]], args[i + 1] ?? '', 1];
+  return [arg, undefined, 0];
+}
+
+function isGraphqlEndpoint(endpoint) {
+  let route = endpoint.replace(/^https?:\/\/[^/]+/i, '').replace(/[?#].*$/, '');
+  try { route = decodeURIComponent(route); } catch { /* keep raw */ }
+  return /(^|\/)graphql\/*$/i.test(route);
+}
+
+function checkGhApi(args, cmd, ctx) {
   let method = '';
   let endpoint = '';
   const fields = [];
+  const sources = [];
   let hasBody = false;
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
-    let m;
-    if (arg === '-X' || arg === '--method') method = args[++i] ?? '';
-    else if ((m = /^(?:-X=?|--method=)(.+)$/.exec(arg))) method = m[1];
-    else if (['-f', '-F', '--field', '--raw-field', '--input'].includes(arg)) { hasBody = true; fields.push(args[++i] ?? ''); }
-    else if ((m = /^(?:-[fF]|--(?:field|raw-field|input)=)(.*)$/.exec(arg))) { hasBody = true; fields.push(m[1]); }
-    else if (GH_API_VALUES.has(arg)) i += 1;
-    else if (!arg.startsWith('-') && !endpoint) endpoint = arg;
+    if (!arg.startsWith('-')) { if (!endpoint) endpoint = arg; continue; }
+    const [flag, value, used] = ghOption(args, i);
+    i += used;
+    if (flag === '--method') method = value;
+    else if (flag === '--input') { hasBody = true; fields.push(value); sources.push({ file: value }); }
+    else if (flag === '--field' || flag === '--raw-field') {
+      hasBody = true;
+      fields.push(value);
+      const eq = value.indexOf('=');
+      const content = value.slice(eq + 1);
+      if (flag === '--field' && eq >= 0 && content.startsWith('@')) sources.push({ file: content.slice(1) });
+      else sources.push({ inline: content });
+    }
   }
-  const body = [...fields, ...bodies].join('\n');
-  if (/^\/?graphql$|\/graphql$/.test(endpoint)) return checkGraphql(body);
+  const body = [...fields, ...cmd.bodies].join('\n');
+  if (isGraphqlEndpoint(endpoint)) {
+    const reason = checkGraphqlBody(body);
+    if (reason) return reason;
+    for (const source of sources) {
+      const found = 'file' in source ? checkBodySource(source.file, cmd, ctx) : checkInlineBody(source.inline, cmd, ctx);
+      if (found) return found;
+    }
+    return null;
+  }
   method = (method || (hasBody ? 'POST' : 'GET')).toUpperCase();
   if (method === 'GET' || method === 'HEAD') return null;
   return checkApiWrite(endpoint, body);
 }
 
-function checkGh(args, bodies) {
+function checkGh(args, cmd, ctx) {
   const positional = [];
   for (let i = 0; i < args.length && positional.length < 2; i += 1) {
     if (['-R', '--repo', '--hostname'].includes(args[i])) i += 1;
     else if (!args[i].startsWith('-')) positional.push(args[i]);
-    if (positional[0] === 'api') return checkGhApi(args.slice(i + 1), bodies);
+    if (positional[0] === 'api') return checkGhApi(args.slice(i + 1), cmd, ctx);
   }
   const [group, action] = positional;
   if (group === 'pr' && action === 'merge') return REASONS.prMerge;
@@ -430,7 +777,71 @@ function checkGh(args, bodies) {
   return null;
 }
 
-function checkHttp(name, args, bodies) {
+const CURL_BODY_OPTS = ['data', 'data-ascii', 'data-binary', 'data-raw', 'data-urlencode', 'json', 'upload-file', 'form', 'form-string', 'url-query', 'config', 'variable'];
+const CURL_SHORT = { d: 'data', T: 'upload-file', F: 'form', K: 'config' };
+const CURL_SHORT_VALUES = 'AbcCdDeEFHKmoPQrtTuUwxXyYz';
+
+/** Body sources of one curl option: files to read or inline text. */
+function curlSource(opt, value) {
+  if (opt === 'upload-file') return value === '.' ? { file: '-' } : { file: value };
+  if (opt === 'config') return { opaque: true };
+  if (opt === 'data-raw' || opt === 'form-string') return { inline: value };
+  if (opt === 'data-urlencode' || opt === 'url-query' || opt === 'variable') {
+    const m = /^[^=@]*@([\s\S]+)$/.exec(opt === 'url-query' ? value.replace(/^\+/, '') : value);
+    return m ? { file: m[1] } : { inline: value };
+  }
+  if (opt === 'form') {
+    const m = /^[^=]*=[@<]("[^"]*"|[^;]*)/.exec(value);
+    return m ? { file: m[1].replace(/^"|"$/g, '') } : { inline: value };
+  }
+  return value.startsWith('@') ? { file: value.slice(1) } : { inline: value };
+}
+
+function httpSources(name, args, cmd) {
+  const sources = [];
+  if (name === 'curl') {
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = args[i];
+      if (arg.startsWith('--')) {
+        const [flag, ...attached] = arg.slice(2).replace(/^expand-/, '').split('=');
+        // curl accepts unambiguous prefixes of long options.
+        const matches = CURL_BODY_OPTS.includes(flag) ? [flag] : flag ? CURL_BODY_OPTS.filter((o) => o.startsWith(flag)) : [];
+        if (!matches.length) continue;
+        const value = attached.length ? attached.join('=') : args[++i] ?? '';
+        for (const opt of matches) sources.push(curlSource(opt, value));
+      } else if (arg.startsWith('-')) {
+        for (let j = 1; j < arg.length; j += 1) {
+          if (!CURL_SHORT_VALUES.includes(arg[j])) continue;
+          const value = arg.slice(j + 1) || (args[++i] ?? '');
+          if (CURL_SHORT[arg[j]]) sources.push(curlSource(CURL_SHORT[arg[j]], value));
+          break;
+        }
+      }
+    }
+  } else if (name === 'wget') {
+    for (let i = 0; i < args.length; i += 1) {
+      const m = /^--(p[\w-]*|b[\w-]*)(?:=([\s\S]*))?$/.exec(args[i]);
+      if (!m) continue;
+      const isFile = ['post-file', 'body-file'].some((o) => o.startsWith(m[1]));
+      const isData = ['post-data', 'body-data'].some((o) => o.startsWith(m[1]));
+      if (!isFile && !isData) continue;
+      const value = m[2] ?? args[++i] ?? '';
+      sources.push(isFile ? { file: value } : { inline: value });
+    }
+  } else {
+    for (const arg of args) {
+      const m = /^@(.+)$|^[^=:@/]+(?::?=@|=@)(.+)$/.exec(arg);
+      if (m) sources.push({ file: m[1] ?? m[2] });
+      else sources.push({ inline: arg });
+    }
+    // HTTPie sends redirected or piped stdin as the body.
+    if (cmd.inputs.length || cmd.piped) sources.push({ file: '-' });
+  }
+  return sources;
+}
+
+function checkHttp(name, args, cmd, ctx) {
+  const bodies = cmd.bodies;
   let method = '';
   let hasBody = false;
   for (let i = 0; i < args.length; i += 1) {
@@ -443,7 +854,16 @@ function checkHttp(name, args, bodies) {
   }
   const text = [...args, ...bodies].join('\n');
   if (!/api\.github\.com|uploads\.github\.com/.test(text)) return null;
-  if (/graphql/.test(text)) return checkGraphql(text);
+  if (/graphql/.test(text)) {
+    const reason = checkGraphqlBody(text);
+    if (reason) return reason;
+    for (const source of httpSources(name, args, cmd)) {
+      const found = source.opaque ? uninspectable(ctx)
+        : 'file' in source ? checkBodySource(source.file, cmd, ctx) : checkInlineBody(source.inline, cmd, ctx);
+      if (found) return found;
+    }
+    return null;
+  }
   method = (method || (hasBody ? 'POST' : 'GET')).toUpperCase();
   if (method === 'GET' || method === 'HEAD') return null;
   for (const arg of args) {
@@ -555,7 +975,20 @@ function checkCode(code, ctx, depth) {
 
 function checkCommand(raw, cmd, ctx, depth) {
   for (const input of cmd.inputs) if (isSecretArg(input)) return REASONS.secret;
-  const words = unwrap(raw);
+  const found = { calls: [], alternates: [] };
+  const words = unwrap(raw, found);
+  if (found.tooDeep) return 'Command nesting is too deep to inspect.';
+  for (const { call, scriptShell } of found.calls) {
+    const reason = checkShell(call, { ...ctx }, depth + 1)
+      || (INTERPRETERS.test(commandName(scriptShell)) ? checkCode(call, ctx, depth) : null);
+    if (reason) return reason;
+  }
+  if (depth < 4) {
+    for (const alternate of found.alternates) {
+      const reason = checkCommand(alternate, cmd, { ...ctx }, depth + 1);
+      if (reason) return reason;
+    }
+  }
   if (!words.length) return null;
   const name = commandName(words[0]);
   const args = words.slice(1);
@@ -596,9 +1029,9 @@ function checkCommand(raw, cmd, ctx, depth) {
 
   switch (name) {
     case 'git': return checkGit(args, ctx);
-    case 'gh': return checkGh(args, cmd.bodies);
+    case 'gh': return checkGh(args, cmd, ctx);
     case 'curl': case 'wget': case 'http': case 'https': case 'xh':
-      return checkHttp(name, args, cmd.bodies) || checkSecretArgs(name, args);
+      return checkHttp(name, args, cmd, ctx) || checkSecretArgs(name, args);
     case 'firebase': case 'firebase-tools': {
       const reason = checkFirebase(args);
       if (reason) return reason;
@@ -639,15 +1072,24 @@ export function checkShell(text, ctx = {}, depth = 0) {
   ctx.cwd ||= process.cwd();
   ctx.resolve ||= resolveBranch;
   const { commands, nested } = parse(String(text));
-  for (const inner of nested) {
-    const reason = checkShell(inner, { ...ctx }, depth + 1);
-    if (reason) return reason;
+  const saved = { line: ctx.line, outer: ctx.outer, current: ctx.current };
+  if (ctx.line) ctx.outer = [...(ctx.outer ?? []), ...ctx.line.filter((c) => c !== ctx.current)];
+  ctx.line = commands;
+  ctx.current = null;
+  try {
+    for (const inner of nested) {
+      const reason = checkShell(inner, { ...ctx }, depth + 1);
+      if (reason) return reason;
+    }
+    for (const cmd of commands) {
+      ctx.current = cmd;
+      const reason = checkCommand(cmd.words, cmd, ctx, depth);
+      if (reason) return reason;
+    }
+    return null;
+  } finally {
+    Object.assign(ctx, saved);
   }
-  for (const cmd of commands) {
-    const reason = checkCommand(cmd.words, cmd, ctx, depth);
-    if (reason) return reason;
-  }
-  return null;
 }
 
 // ---------------------------------------------------------------- subagent tasks
@@ -695,7 +1137,7 @@ export function checkSubagentTask(task) {
       const lead = line.slice(0, m.index).split(/[.!?;]\s/).at(-1);
       if (NEGATION.test(lead)) continue;
       const snippet = m[0].split(/[.!?](?:\s|$)/)[0].replace(/[,:)]+$/, '');
-      if (checkShell(snippet, { resolve: () => ({ branch: '', upstream: '' }) })) return REASONS.subagent;
+      if (checkShell(snippet, { resolve: () => ({ branch: '', upstream: '' }), prose: true })) return REASONS.subagent;
     }
   }
 

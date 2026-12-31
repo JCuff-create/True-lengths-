@@ -49,6 +49,20 @@ In a clean Ubuntu 24.04 arm64 container, running as a non-root user with `sudo`,
 
 Locally, `npm run test:agent-workflow` passed 67 of 67 tests, and all 19 checks listed in `.cursor/rules/testing.mdc` passed. In a live local session, the hooks allowed `git merge-base` and reading `.env.example`, and denied a `+` refspec and access to synthetic key files.
 
+## Review remediation (2026-12-30)
+
+Bugbot and the security reviewer reported seven findings on `dc06e07`.
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| GraphQL bodies from `--input` or `@file` skipped inspection. | High | The hook reads bodies from files, stdin, and `$(cat file)` for `gh api`, `curl`, `wget`, and HTTPie. It denies a body it cannot inspect. |
+| `npx -c`, `npm exec -c`, and `env -S` hid denied commands. | Medium | The hook inspects the command string these options carry. |
+| `env -S` left its command as one word. | Medium | The hook splits the string as GNU `env` does and checks the result. |
+| `$'...'` and `$"..."` hid a push to `main`. | Medium | The parser decodes both quoting forms, including escapes. |
+| `git push --repo=<remote> HEAD:main` was reported as a push to `main`. | Medium | Not a defect. Git treats the first positional argument as the repository even with `--repo`. |
+| Concurrent subagent starts could exceed the cap. | Low | Each start claims its own exclusively created slot file. |
+| A rollback retry misread its own unconfirmed write. | Low | The rollback records which lock it released, and the retry recognizes that record. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.
@@ -69,6 +83,7 @@ Locally, `npm run test:agent-workflow` passed 67 of 67 tests, and all 19 checks 
 - If an agent dies while holding a ticket, the ticket stays held until the owner closes the issue.
 - A commit pushed after review does not clear `agent:ready-for-owner`. Compare `reviewedSha` with the head commit before merging.
 - Hooks inspect command text and are a backstop. They do not see commands run from inside scripts or through MCP tools. Branch protection and withheld production credentials are the hard controls.
+- A push destination held in a shell variable is checked as the current branch.
 - The subagent check is a heuristic. Unusual phrasing can slip through or be denied by mistake.
 - Live `subagentStart` and `stop` invocation was not exercised, to avoid starting extra agents. Both are covered by simulated input.
 

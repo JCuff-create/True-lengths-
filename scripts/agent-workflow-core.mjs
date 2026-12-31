@@ -171,7 +171,7 @@ export function createWorkflow(backend, config, { newNonce = randomUUID, now = (
         if (await backend.appendEntry(ledger.seq + 1, entry)) return { previous, next, seq: ledger.seq + 1 };
       } catch (error) {
         // The outcome is unknown; callers that take locks need the prior state.
-        error.attempted = { previous };
+        error.attempted = { previous, next, seq: ledger.seq + 1 };
         throw error;
       }
     }
@@ -207,17 +207,30 @@ export function createWorkflow(backend, config, { newNonce = randomUUID, now = (
   /** Undo an acquisition whose label update failed, restoring the prior state. */
   async function rollback(number, previous, lockId, cause) {
     const aborts = (previous?.aborts ?? 0) + 1;
+    let unconfirmed = null;
+    const landed = new Error('Rollback already recorded.');
     const undo = (ticket) => {
+      // An earlier attempt can land even though its confirmation failed.
+      if (unconfirmed && ticket?.abortedLockId === lockId) throw landed;
       if (ticket?.lockId !== lockId) refuse('LOCK_LOST', 'Lock is no longer held.');
       // Restoring a trigger label restarts an agent, so repeated aborts escalate.
       if (aborts > config.maxClaimAborts) {
-        return { ...ticket, state: 'escalated', holder: null, lockId: null, aborts, reason: 'Repeated claim failures' };
+        return { ...ticket, state: 'escalated', holder: null, lockId: null, aborts, abortedLockId: lockId, reason: 'Repeated claim failures' };
       }
-      return { ...(previous ?? { state: null, cycle: 0 }), aborts };
+      return { ...(previous ?? { state: null, cycle: 0 }), aborts, abortedLockId: lockId };
+    };
+    const record = async () => {
+      try {
+        return await transition(number, { type: 'rollback', reason: String(cause.message).slice(0, 200) }, undo);
+      } catch (error) {
+        if (error === landed) return unconfirmed;
+        if (error.attempted) unconfirmed = error.attempted;
+        throw error;
+      }
     };
     let result;
     try {
-      result = await retryOnce(() => transition(number, { type: 'rollback', reason: String(cause.message).slice(0, 200) }, undo));
+      result = await retryOnce(record);
       await retryOnce(() => project(number));
     } catch (error) {
       throw cleanupFailed(number, cause, error);
@@ -311,6 +324,7 @@ export function createWorkflow(backend, config, { newNonce = randomUUID, now = (
   function describe(number, ticket, warnings = []) {
     const out = { issue: number, ...(ticket ?? { state: null }) };
     delete out.lockId;
+    delete out.abortedLockId;
     if (warnings.length) out.warnings = warnings;
     return out;
   }
@@ -349,6 +363,8 @@ export function createWorkflow(backend, config, { newNonce = randomUUID, now = (
       return {
         state: 'queued', cycle: 0, files: scope, scope: note ? String(note).slice(0, 8000) : null, assignedBy: runId,
         holder: null, developer: null, pr: null, sha: null, qaPassedSha: null, reviewedSha: null,
+        // Lets an earlier rollback still recognize its own write.
+        ...(ticket?.abortedLockId ? { abortedLockId: ticket.abortedLockId } : {}),
       };
     }, note ? () => backend.comment(number, `**Assigned for development** (correction cycle 0 of ${config.maxCorrectionCycles})\n\n${note}`) : undefined);
     // Labels are already in place, so nothing after this point may fail the assignment.

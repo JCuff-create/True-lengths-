@@ -1,7 +1,7 @@
 // Regression tests for the safety hooks and the cloud environment. All inputs are synthetic.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -339,6 +339,246 @@ test('hook entry points return the documented decisions', () => {
   for (let i = 0; i < 4; i += 1) assert.equal(sub('qa', 'Verify the submitted commit. Do not merge.'), 'allow');
   assert.equal(sub('qa', 'Verify another commit'), 'deny');
   assert.deepEqual(runHook('stop', { status: 'completed', loop_count: 0 }), {});
+});
+
+// ---------------------------------------------------------------- review findings
+
+const WRAPPED = [
+  ['gh pr merge 99', REASONS.prMerge],
+  ['git push origin main', REASONS.pushMain],
+  ['firebase deploy', REASONS.deploy],
+  ['printenv GH_TOKEN', REASONS.secret],
+];
+
+test('commands passed to npx and npm exec --call are inspected', () => {
+  const forms = [
+    (c) => `npx -c "${c}"`,
+    (c) => `npx --call "${c}"`,
+    (c) => `npx --call="${c}"`,
+    (c) => `npx -c="${c}"`,
+    (c) => `npx -y -p synthetic -c '${c}'`,
+    (c) => `npx -yc "${c}"`,
+    (c) => `npx ---call "${c}"`,
+    (c) => `npx --script-shell bash --call "${c}"`,
+    (c) => `npx --unlisted value -c "${c}"`,
+    (c) => `npm exec -c "${c}"`,
+    (c) => `npm exec --call "${c}"`,
+    (c) => `npm x -c "${c}"`,
+    (c) => `npm exe --call="${c}"`,
+    (c) => `npm --prefix . exec -c "${c}"`,
+    (c) => `npm --call "${c}" exec`,
+    (c) => `npm exec --package synthetic --call "${c}"`,
+    (c) => `npm_config_call="${c}" npm exec`,
+    (c) => `env npm_config_call="${c}" npx`,
+    (c) => `bunx -c "${c}"`,
+    (c) => `bun exec "${c}"`,
+    (c) => `pnpm -c exec "${c}"`,
+    (c) => `pnpm dlx --shell-mode "${c}"`,
+    (c) => `npm exec --prefix . -- ${c}`,
+    (c) => `npx --prefix . ${c}`,
+    (c) => `npx --legacy-peer-deps ${c}`,
+    (c) => `npm exec --unlisted value ${c}`,
+    (c) => `bunx -p synthetic ${c}`,
+    (c) => `bun x ${c}`,
+  ];
+  for (const [command, reason] of WRAPPED) expectDenied(forms.map((form) => form(command)), reason);
+  expectDenied(['npx -c "echo ok && gh pr merge 99"'], REASONS.prMerge);
+  expectDenied([`npx --script-shell node -c "require('child_process').execSync('gh pr merge 99')"`], REASONS.prMerge);
+  expectAllowed([
+    'npx -c "tsc --noEmit"',
+    'npx --yes --package typescript tsc --noEmit',
+    'npm exec -- vitest run',
+    'npm exec -c "node --version"',
+    'npm run test:agent-workflow',
+    'npm config get registry',
+    'npm --prefix web run build',
+    'npx grep -c "gh pr merge" notes.txt',
+    'bunx prettier --check .',
+    'bun test',
+    'pnpm exec tsc --noEmit',
+  ]);
+});
+
+test('commands inside env -S are split and inspected', () => {
+  const forms = [
+    (c) => `env -S "${c}"`,
+    (c) => `env -S"${c}"`,
+    (c) => `env -iS "${c}"`,
+    (c) => `env -v -S "${c}"`,
+    (c) => `env --split-string "${c}"`,
+    (c) => `env --split-string="${c}"`,
+    (c) => `env --split="${c}"`,
+    (c) => `/usr/bin/env -S '${c}'`,
+    (c) => `genv -S "${c}"`,
+    (c) => `env -S "-i FOO=1 ${c}"`,
+    (c) => `env -S '${c.replaceAll(' ', '\\_')}'`,
+    (c) => `env -S '${c} # trailing comment'`,
+    (c) => `env -S '${c} \\c ignored'`,
+    (c) => `env -S "${c.split(' ')[0]}" ${c.split(' ').slice(1).join(' ')}`,
+    (c) => `env -S '-S "${c}"'`,
+    (c) => `sudo env -u HOME -S "${c}"`,
+  ];
+  for (const [command, reason] of WRAPPED) expectDenied(forms.map((form) => form(command)), reason);
+  expectDenied([`env -S "'gh' \\"pr\\" merge 99"`, `env -S "g'h' pr me\\"r\\"ge 99"`], REASONS.prMerge);
+  expectAllowed(['env -S "node --version"', 'env -i PATH=/usr/bin node --version', 'env --unset=HOME git status', 'env -S "git push origin feature"']);
+});
+
+test('ANSI-C and locale quoting cannot hide a protected ref', () => {
+  expectDenied([
+    "git push origin $'main'",
+    'git push origin $"main"',
+    "git push origin HEAD:$'main'",
+    "git push origin HEAD:refs/heads/$'main'",
+    "git push origin m$'ai'n",
+    "git push origin $'\\x6dain'",
+    "git push origin $'\\155ain'",
+    "git push origin $'\\u006dain'",
+    "git push origin $'\\U0000006dain'",
+    "git push origin $'main\\0ignored'",
+    "$'git' $'push' origin main",
+    "bash -c $'git push origin main'",
+    "echo $'\\''; git push origin main; echo $'\\''",
+    "echo \"$(echo $'\\''; git push origin main)\"",
+  ], REASONS.pushMain);
+  expectDenied(["git push origin $'+feature'"], REASONS.force);
+  expectAllowed(["git push origin $'feature'", 'git push origin $"feature"', "printf $'a\\tb\\n'", "IFS=$'\\n' read -r line", 'echo "cost: 5$"']);
+});
+
+test('GraphQL bodies read from files or stdin are inspected', () => {
+  const dir = mkdtempSync(join(scratch, 'gql-'));
+  const put = (file, text) => writeFileSync(join(dir, file), text);
+  const mutation = (name) => `mutation { ${name}(input: {}) { clientMutationId } }`;
+  put('merge.json', JSON.stringify({ query: mutation('mergePullRequest') }));
+  put('merge.gql', mutation('mergePullRequest'));
+  put('escaped.json', `{"query":"mutation {\\n\\u006dergePullRequest(input: {}) { clientMutationId }}"}`);
+  put('split.json', '{"query":"mutation { merge\nPullRequest(input: {}) { clientMutationId } }"}');
+  put('ref.json', JSON.stringify({ query: mutation('updateRef') }));
+  put('guard.gql', mutation('deleteBranchProtectionRule'));
+  put('read.gql', '{ viewer { login } }');
+  put('read.json', JSON.stringify({ query: '{ viewer { login } }' }));
+  symlinkSync(join(dir, '.env'), join(dir, 'linked.json'));
+  put('.env', 'SYNTHETIC=1\n');
+  const run = (command) => checkShell(command, { cwd: dir, resolve: () => ({ branch: 'feature', upstream: '' }) });
+  const expect = (cases, reason) => { for (const c of cases) assert.equal(run(c), reason, c); };
+  const url = 'https://api.github.com/graphql';
+
+  expect([
+    'gh api graphql --input merge.json',
+    'gh api graphql --input=merge.json',
+    'gh api --input escaped.json /graphql',
+    `gh api ${url} --input merge.json`,
+    'gh api graphql -F query=@merge.gql',
+    'gh api graphql -Fquery=@merge.gql',
+    'gh api graphql -iF query=@merge.gql',
+    'gh api graphql --field query=@merge.gql',
+    'gh api graphql --field=query=@merge.gql',
+    'gh api graphql --input - < merge.json',
+    'gh api graphql -F query=@- < merge.gql',
+    'cat merge.json | gh api graphql --input -',
+    'gh api graphql -f query="$(cat merge.gql)"',
+    'gh api graphql -f query="$(<merge.gql)"',
+    `gh api graphql --input - <<'EOF'\n${JSON.stringify({ query: mutation('mergePullRequest') })}\nEOF`,
+    `cd ${dir} && gh api graphql --input merge.json`,
+    `curl -d @merge.json ${url}`,
+    `curl -d@merge.json ${url}`,
+    `curl -sSd @merge.json ${url}`,
+    `curl --data @split.json ${url}`,
+    `curl --data-binary @merge.json ${url}`,
+    `curl --json @escaped.json ${url}`,
+    `curl --js @merge.json ${url}`,
+    `curl --data-urlencode query@merge.gql ${url}`,
+    `curl -T merge.json ${url}`,
+    `curl --upload-file merge.json ${url}`,
+    `curl -d @- ${url} < merge.json`,
+    `cat merge.json | curl -d @- ${url}`,
+    `curl -d "$(cat merge.json)" ${url}`,
+    `wget --post-file=merge.json ${url}`,
+    `http POST ${url} < merge.json`,
+    `http POST ${url} @merge.json`,
+  ], REASONS.prMerge);
+  expect(['gh api graphql --input ref.json', `curl -d @ref.json ${url}`], REASONS.pushMain);
+  expect(['gh api graphql -F query=@guard.gql'], REASONS.protection);
+  expect(['gh api graphql --input .env', 'gh api graphql --input linked.json', `curl -d@.env ${url}`], REASONS.secret);
+  expect([
+    'gh api graphql --input missing.json',
+    'gh api graphql --input "$BODY"',
+    'gh api graphql --input -',
+    'node gen.mjs | gh api graphql --input -',
+    'cp merge.json read.json && gh api graphql --input read.json',
+    'cat merge.json > read.json; gh api graphql --input read.json',
+    `cat merge.json > read.json; bash -c 'curl -d @read.json ${url}'`,
+    `curl -d @missing.json ${url}`,
+    `curl -d @<(cat merge.json) ${url}`,
+    'gh api graphql --input <(cat merge.json)',
+  ], REASONS.graphqlBody);
+  expect([
+    'gh api graphql --input read.json',
+    'gh api graphql -F query=@read.gql -F owner=:owner',
+    'gh api graphql --input read.json > out.json 2>&1',
+    'cat read.json | gh api graphql --input -',
+    'gh api graphql -F query=@- < read.gql',
+    `gh api graphql --input - <<'EOF'\n{"query":"{ viewer { login } }"}\nEOF`,
+    `gh api graphql -f query="$(cat <<'EOF'\n{ viewer { login } }\nEOF\n)"`,
+    'gh api graphql -f query="{ viewer { login } }"',
+    `curl -sS -H 'Accept: application/json' -d @read.json ${url}`,
+    `curl -s ${url}`,
+    `gh api -X POST ${repo}/issues/7/comments --input missing.json`,
+    'curl -d @missing.json https://example.com/graphql',
+    'diff <(sort a.txt) <(sort b.txt)',
+  ], null);
+  assert.equal(runHook('beforeShellExecution', { command: 'gh api graphql --input merge.json', cwd: dir }).permission, 'deny');
+  assert.equal(checkSubagentTask('Explain what `gh api graphql --input query.json` does'), null);
+});
+
+test('concurrent subagent starts cannot exceed the cap', async () => {
+  const { maxSubagentsPerSession: cap } = JSON.parse(read('.cursor/workflow/limits.json'));
+  const dir = mkdtempSync(join(scratch, 'caps-'));
+  const [bin, ...args] = hooks.subagentStart[0].command.split(' ');
+  // Hold each hook briefly before it first writes state, so overlapping read-then-write updates collide.
+  const gate = mkdtempSync(join(scratch, 'gate-'));
+  const preload = join(gate, 'preload.mjs');
+  writeFileSync(preload, `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const gate = process.env.GATE;
+const size = Number(process.env.GATE_SIZE);
+const list = fs.readdirSync;
+const open = fs.openSync;
+let held = false;
+const hold = (file) => {
+  if (held || !String(file).startsWith(process.env.TMPDIR)) return;
+  held = true;
+  fs.closeSync(open(gate + '/' + process.pid, 'w'));
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (let i = 0; i < 100 && list(gate).length < size; i += 1) Atomics.wait(pause, 0, 0, 10);
+};
+fs.writeFileSync = ((real) => (file, ...rest) => { hold(file); return real(file, ...rest); })(fs.writeFileSync);
+fs.openSync = (file, ...rest) => { hold(file); return open(file, ...rest); };
+syncBuiltinESMExports();
+`);
+  let round = 0;
+  const burst = async (parent, count) => {
+    const roundGate = join(gate, String(round++));
+    mkdirSync(roundGate);
+    const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, GATE: roundGate, GATE_SIZE: String(count) };
+    const started = Array.from({ length: count }, () => {
+      const child = spawn(bin, ['--import', preload, ...args], { cwd: root, env });
+      let out = '';
+      child.stdout.on('data', (d) => { out += d; });
+      return { child, done: new Promise((resolve) => child.on('close', () => resolve(JSON.parse(out).permission))) };
+    });
+    for (const { child } of started) child.stdin.end(JSON.stringify({ subagent_type: 'qa', task: 'Verify the commit', parent_conversation_id: parent }));
+    return (await Promise.all(started.map((s) => s.done))).filter((p) => p === 'allow').length;
+  };
+  assert.equal(await burst('session-a', 10), cap);
+  assert.equal(await burst('session-a', 3), 0);
+  assert.equal(await burst('session-b', 2), 2);
+
+  const old = new Date(Date.now() - 7 * 60 * 60 * 1000);
+  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (entry.isFile()) utimesSync(join(entry.parentPath ?? entry.path, entry.name), old, old);
+  }
+  assert.equal(await burst('session-a', 8), cap);
+  assert.equal(await burst('session-a', 2), 0);
 });
 
 // ---------------------------------------------------------------- environment
