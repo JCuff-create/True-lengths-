@@ -789,6 +789,47 @@ test('review follow-ups cannot hide a protected write or publish a secret', () =
     `curl -K ${urlOnly}`,
     'git push origin HEAD',
     'git -c color.ui=false status',
+    'env -C "$DIR" git push origin agent/issue-7-demo',
+    'find . | xargs -I{} git add {}',
+  ]);
+});
+
+test('latest review gaps cannot hide a protected write', () => {
+  const merge = join(scratch, 'cluster.conf');
+  writeFileSync(merge, 'url = "https://api.github.com/repos/synthetic/repo/pulls/1/merge"\nrequest = "PUT"\n');
+  const repos = {
+    cwd: scratch,
+    resolve: (cwd) => ({ branch: String(cwd).includes('feature-repo') ? 'agent/issue-7-demo' : 'main', upstream: '' }),
+  };
+  expectDenied([
+    'git --git-dir=.git branch -M main; git push origin HEAD',
+    'git -C "$(pwd)" branch -M main; git push origin HEAD',
+    `curl -sK ${merge}`,
+    'env $(which git) push origin HEAD',
+    'sudo $(which git) push origin HEAD',
+    'FOO=1 $(which git) push origin HEAD',
+    'find . | xargs -I{} sudo {} push origin main',
+    'find . | xargs -I{} command {} push origin main',
+    'find . | xargs -I{} {} push origin main',
+    'find . | xargs -I{} sh -c {}',
+  ]);
+  assert.equal(checkShell(`export GIT_DIR=${join(scratch, 'feature-repo/.git')}; unset GIT_DIR; git push origin HEAD`, repos), REASONS.pushMain);
+  assert.equal(shell('git${IFS}push origin HEAD', 'main'), REASONS.pushMain);
+  assert.equal(shell(`curl -sK ${merge}`), REASONS.prMerge);
+  assert.equal(shell('env $(which git) push origin HEAD', 'main'), REASONS.pushMain);
+  expectDenied([
+    'git ${IFS}push origin main',
+    'git ${IFS}merge',
+    'firebase ${IFS}deploy',
+    'firebase${IFS}deploy',
+    'gh pr ${IFS}merge',
+    "echo 'import os; os.system(\"git push origin main\")' > /tmp/x.py; python3 /tmp/x.py",
+    "echo 'import os; os.system(\"git push origin main\")' | python3",
+    "printf 'gh pr merge 1\\n' > /tmp/y.js; node /tmp/y.js",
+  ]);
+  expectAllowed([
+    "echo 'console.log(1)' > /tmp/ok.js; node /tmp/ok.js",
+    "echo 'print(1)' | python3",
   ]);
 });
 

@@ -145,6 +145,22 @@ Bugbot and the security reviewer reported eight findings on `3f3f833`. Each one 
 | `GIT_DIR` and `--git-dir` could push `main` from another repository. | Medium | The push check resolves the repository Git will use. `GIT_WORK_TREE` alone did not change the pushed branch. |
 | `$IFS` and a command substitution could hide `git` or `gh`. | Medium | `$IFS` is treated as whitespace, and an unresolved command name cannot run a protected push, merge, or deploy. |
 
+## Same-checkout and interpreter review remediation (2026-12-30)
+
+Bugbot reported eight findings and the security reviewer reported three findings on `89235a4`. The note-file and `${IFS}` reports overlap.
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| `unset GIT_DIR` left the previous repository in the push check. | High | `unset GIT_DIR` clears the tracked repository. |
+| `git --git-dir=.git` and `git -C "$(pwd)"` skipped a same-checkout rename. | High | Those paths are treated as the current checkout, so the following `HEAD` push uses the new branch. |
+| `--note-file` accepted a newline-separated environment dump. | High | A credential assignment after a newline is refused, including `declare -x` dumps. |
+| `${IFS}` stayed inside one word. | High | `${IFS}` is treated as whitespace before the command is parsed. |
+| An unknown directory blocked an explicit ticket-branch push. | Medium | An unknown directory is denied only for an implicit push or a `HEAD` destination. |
+| `curl -sK` skipped config inspection. | High | Clustered curl short options that include `-K` are read as config files. |
+| `env $(which git)` and similar wrappers skipped the command check. | High | After wrappers are removed, an unresolved command name cannot run a protected push, merge, or deploy. |
+| Unreadable `xargs -I` skipped `sudo`, `command`, and a placeholder command. | High | Those launches are denied when the input cannot be read. `xargs -I{} git add {}` stays allowed. |
+| A same-line write or pipe into `python` or `node` skipped the script text. | High | Interpreter files and pipes written on the same line are checked before the interpreter runs. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.

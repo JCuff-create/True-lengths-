@@ -37,7 +37,7 @@ function readNote(file) {
   try { real = realpathSync(file); } catch { /* missing files fail on read */ }
   if (isSecretPath(real)) throw new WorkflowError('SECRET_NOTE', 'Note files cannot be credential or environment files.', 1);
   const note = readFileSync(file, 'utf8');
-  if (hasSecretContent(note) || /(?:^|\0)(?:GH_TOKEN|GITHUB_TOKEN|NPM_TOKEN|OPENAI_API_KEY|GEMINI_API_KEY)=/.test(note)) {
+  if (hasSecretContent(note) || /(?:^|[\0\r\n])(?:export\s+|declare\s+-x\s+)?(?:GH_TOKEN|GITHUB_TOKEN|NPM_TOKEN|OPENAI_API_KEY|GEMINI_API_KEY)=/.test(note)) {
     throw new WorkflowError('SECRET_NOTE', 'Note files cannot contain credentials.', 1);
   }
   return note;

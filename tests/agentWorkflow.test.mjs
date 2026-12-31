@@ -654,6 +654,16 @@ test('workflow notes refuse credential files and environment dumps', async (t) =
   const refusedEnv = await c.wf('escalate', 7, 'dev-a', '--note-file', environ);
   assert.equal(refusedEnv.code, 1);
   assert.match(refusedEnv.err, /SECRET_NOTE/);
+  const dumped = join(c.note, '..', 'env.txt');
+  writeFileSync(dumped, 'PATH=/bin\nGH_TOKEN=synthetic-token\n');
+  const refusedDump = await c.wf('escalate', 7, 'dev-a', '--note-file', dumped);
+  assert.equal(refusedDump.code, 1);
+  assert.match(refusedDump.err, /SECRET_NOTE/);
+  const exported = join(c.note, '..', 'export.txt');
+  writeFileSync(exported, 'PATH=/bin\ndeclare -x GITHUB_TOKEN=synthetic-token\n');
+  const refusedExport = await c.wf('escalate', 7, 'dev-a', '--note-file', exported);
+  assert.equal(refusedExport.code, 1);
+  assert.match(refusedExport.err, /SECRET_NOTE/);
   const ordinary = await c.wf('escalate', 7, 'dev-a', '--note-file', c.note);
   assert.equal(ordinary.code, 0, ordinary.err);
   assert.equal(c.read().issues[7].comments?.some?.((comment) => /synthetic-token/.test(comment.body ?? comment)) ?? false, false);

@@ -636,7 +636,10 @@ function unsafePagerOrEditor(value) {
 function noteGitHelpers(words, ctx) {
   const name = commandName(words[0] ?? '');
   if (name === 'unset') {
-    for (const word of words.slice(1)) if (ctx.gitHelpers) delete ctx.gitHelpers[word];
+    for (const word of words.slice(1)) {
+      if (ctx.gitHelpers) delete ctx.gitHelpers[word];
+      if (word === 'GIT_DIR') delete ctx.gitDir;
+    }
     return;
   }
   const assigns = ['export', 'declare', 'typeset', 'readonly', 'local'].includes(name)
@@ -747,11 +750,11 @@ function checkPush(args, ctx) {
     } else positional.push(arg);
   }
 
-  if (ctx.cwdUnknown) return REASONS.pushMain;
   const current = () => (ctx.branch ? { branch: ctx.branch, upstream: '' } : ctx.resolve(ctx.cwd));
   const specs = positional.slice(1);
   if (!specs.length) {
     if (tags) return null;
+    if (ctx.cwdUnknown) return REASONS.pushMain;
     const { branch, upstream } = current();
     return isProtected(branch) || isProtected(upstream) ? REASONS.pushMain : null;
   }
@@ -775,6 +778,7 @@ function checkPush(args, ctx) {
       }
     }
     if (dest === 'HEAD' || dest === '@' || CURRENT_BRANCH_QUERY.test(dest)) {
+      if (ctx.cwdUnknown) return REASONS.pushMain;
       const { branch, upstream } = current();
       if (isProtected(branch) || (colon < 0 && isProtected(upstream))) return REASONS.pushMain;
       continue;
@@ -785,19 +789,34 @@ function checkPush(args, ctx) {
   return null;
 }
 
+function sameDirectory(value) {
+  return ['', '.', './', '$(pwd)', '`pwd`', '$PWD', '${PWD}'].includes(value);
+}
+
+function sameGitDir(value) {
+  return ['.git', './.git', '$(pwd)/.git', '$PWD/.git', '${PWD}/.git'].includes(value);
+}
+
+function sameCheckoutPath(cwd, other) {
+  const left = resolvePath(cwd, '.');
+  const right = resolvePath(other, '.');
+  return left === right || right === resolvePath(left, '.git') || left === resolvePath(right, '.git');
+}
+
 function checkGit(args, ctx) {
   const local = { ...ctx };
   let i = 0;
   while (args[i]?.startsWith('-')) {
     const opt = args[i];
     const value = args[i + 1] ?? '';
-    if (opt === '-C') local.cwd = resolvePath(ctx.cwd, value);
+    if (opt === '-C') local.cwd = sameDirectory(value) ? ctx.cwd : resolvePath(ctx.cwd, value);
     if (opt === '-c' && dangerousGitKey(value.split('=')[0])) return REASONS.gitOverride;
     const envSpec = opt.startsWith('--config-env=') ? opt.slice(13) : opt === '--config-env' ? value : '';
     if (envSpec && dangerousGitKey(envSpec.split('=')[0])) return REASONS.gitOverride;
     if (opt === '--git-dir' || opt.startsWith('--git-dir=')) {
       const dir = opt.startsWith('--git-dir=') ? opt.slice(10) : value;
-      if (!dir || /[$`]/.test(dir)) local.branch = null, local.cwdUnknown = true;
+      if (!dir || (/[$`]/.test(dir) && !sameGitDir(dir))) local.branch = null, local.cwdUnknown = true;
+      else if (sameGitDir(dir)) local.cwd = ctx.cwd;
       else { local.cwd = resolvePath(ctx.cwd, dir); local.branch = null; }
     }
     i += GIT_VALUE_OPTS.has(opt) ? 2 : 1;
@@ -822,7 +841,7 @@ function checkGit(args, ctx) {
     const key = rest.findIndex((a) => dangerousGitKey(a));
     if (key >= 0 && rest.length > key + 1) return REASONS.gitOverride;
   }
-  const sameCheckout = !local.cwdUnknown && resolvePath(ctx.cwd, '.') === resolvePath(local.cwd, '.');
+  const sameCheckout = !local.cwdUnknown && sameCheckoutPath(ctx.cwd, local.cwd);
   if (sameCheckout && sub === 'branch' && rest.some((a) => a === '-M' || a === '-m' || a === '--move' || a.startsWith('-M') || a.startsWith('-m'))) {
     const names = rest.filter((a) => !a.startsWith('-'));
     const current = ctx.branch || ctx.resolve(ctx.cwd).branch;
@@ -1186,7 +1205,10 @@ function checkHttp(name, args, cmd, ctx) {
       const arg = args[n];
       if (arg === '-K' || arg === '--config') configs.push(args[n + 1] ?? '');
       else if (arg.startsWith('--config=')) configs.push(arg.slice(9));
-      else if (/^-K.+/.test(arg)) configs.push(arg.slice(2));
+      else if (/^-[^-]*K/.test(arg)) {
+        const at = arg.indexOf('K');
+        configs.push(arg.slice(at + 1) || (args[n + 1] ?? ''));
+      }
     }
     for (const file of configs) {
       const got = readBodyFile(file, cmd, ctx);
@@ -1404,8 +1426,10 @@ function applyXargs(opts, words, cmd, ctx, raw = words) {
   const input = xargsInput(opts, cmd, ctx);
   if (!('text' in input)) {
     const token = Boolean(opts.replace) && raw.some((word) => word.includes(opts.replace));
-    const launched = commandName(commandAfterXargs(raw)[0] ?? '');
-    const launcher = ['npx', 'npm', 'bunx', 'pnpx', 'env', 'bash', 'sh', 'zsh', 'dash', 'ksh', 'node', 'python', 'python3', 'perl', 'ruby'].includes(launched);
+    const launchedWord = commandAfterXargs(raw)[0] ?? '';
+    const launched = commandName(launchedWord);
+    const launcher = ['npx', 'npm', 'bunx', 'pnpx', 'env', 'bash', 'sh', 'zsh', 'dash', 'ksh', 'node', 'python', 'python3', 'perl', 'ruby', 'sudo', 'doas', 'command', 'builtin', 'exec', 'timeout', 'gtimeout', 'nice', 'nohup'].includes(launched)
+      || Boolean(opts.replace && launchedWord.includes(opts.replace));
     return guarded || (token && launcher) ? { reason: REASONS.pushTarget } : {};
   }
   const items = splitXargs(input.text, opts.delim, Boolean(opts.replace));
@@ -1433,12 +1457,16 @@ function checkCommand(raw, cmd, ctx, depth) {
     const helperReason = gitHelperLaunch(raw, ctx);
     if (helperReason) return helperReason;
   }
-  if (/[$`]/.test(raw[0] ?? '')) {
-    if (raw.slice(1).some((word) => word === 'merge' || word === 'deploy')) return raw.includes('deploy') ? REASONS.deploy : REASONS.prMerge;
-    if (raw.slice(1).some((word) => /^(?:push|send-pack)$/.test(word) || isProtected(word))) return REASONS.pushMain;
-  }
   const found = { calls: [], alternates: [] };
   const words = unwrap(raw, found);
+  const commandWord = words[0] ?? '';
+  if (/[$`]/.test(commandWord) || /\$\{?IFS\}?/.test(commandWord)) {
+    if (words.slice(1).some((word) => word === 'merge' || word === 'deploy')) return words.includes('deploy') ? REASONS.deploy : REASONS.prMerge;
+    if (words.slice(1).some((word) => /^(?:push|send-pack)$/.test(word) || isProtected(word)) || /^(?:git|gh|firebase|gcloud)/.test(commandWord)) {
+      const implicit = words[1] === 'push' || words.includes('push') || words.includes('HEAD');
+      if (implicit || words.slice(1).some((word) => /^(?:push|send-pack)$/.test(word) || isProtected(word))) return REASONS.pushMain;
+    }
+  }
   if (found.tooDeep) return 'Command nesting is too deep to inspect.';
   if (found.chdir !== undefined) {
     if (!found.chdir || /[$`]/.test(found.chdir)) ctx = { ...ctx, cwdUnknown: true, branch: null };
@@ -1522,6 +1550,20 @@ function checkCommand(raw, cmd, ctx, depth) {
         if (reason) return reason;
       }
     }
+    const inspectSource = (text) => checkCode(text, ctx, depth) || checkShell(text, { ...ctx }, depth + 1);
+    if (cmd.piped) {
+      const got = producerOutput(cmd.piped, cmd, ctx);
+      if (!('text' in got)) return uninspectableCommand(ctx);
+      const piped = inspectSource(got.text);
+      if (piped) return piped;
+    }
+    const script = args.find((a) => !a.startsWith('-') && a !== '-');
+    const written = script && (ctx.written?.get(script) ?? ctx.written?.get(script.split('/').pop()));
+    if (written?.opaque) return uninspectableCommand(ctx);
+    if (written?.text) {
+      const launched = inspectSource(written.text);
+      if (launched) return launched;
+    }
     return checkSecretArgs(name, args);
   }
   if (name === 'awk' || name === 'gawk' || name === 'sed') {
@@ -1581,7 +1623,7 @@ export function checkShell(text, ctx = {}, depth = 0) {
   if (depth > 8) return 'Command nesting is too deep to inspect.';
   ctx.cwd ||= process.cwd();
   ctx.resolve ||= resolveBranch;
-  const { commands, nested } = parse(String(text).replace(/\$IFS\b/g, ' '));
+  const { commands, nested } = parse(String(text).replace(/\$\{IFS\}|\$IFS\b/g, ' '));
   const saved = { line: ctx.line, outer: ctx.outer, current: ctx.current };
   if (ctx.line) ctx.outer = [...(ctx.outer ?? []), ...ctx.line.filter((c) => c !== ctx.current)];
   ctx.line = commands;
