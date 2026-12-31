@@ -657,6 +657,32 @@ test('printf reuse and later xargs items cannot hide a protected write', () => {
   ]);
 });
 
+test('review false positives stay allowed and same-line launches are checked', () => {
+  expectAllowed([
+    "sed 's/foo/bar/' errors.log",
+    'sed -n 1p expressions.sed',
+    "sed 's/e/git merge/' notes.txt",
+    "bash -c 'echo $(pwd)'",
+    "bash -c 'echo $(git status)'",
+    'gh api graphql -f query=\'{ repository(owner: $owner) { name } }\' -f owner="$OWNER"',
+  ]);
+  expectDenied([
+    'git push origin HEAD:$(printf \'\')$DEST',
+    'node -e "require(\'child_process\').execSync(\'git\' + \' push origin main\')"',
+    'perl -e \'system(q{git push origin main})\'',
+    'python3 -c "import os; os.execvp(\'git\', [\'git\', \'push\', \'origin\', \'main\'])"',
+    'echo git push origin main > /tmp/x.sh; bash /tmp/x.sh',
+    "printf 'git push origin main\\n' > /tmp/x.sh; source /tmp/x.sh",
+  ], REASONS.pushMain);
+  expectDenied([
+    'GIT_SSH_COMMAND=./helper git push origin feature',
+    'git -c core.sshCommand=./helper push origin feature',
+    'git -c core.hooksPath=./hooks push origin feature',
+    'git -c core.pager=./helper push origin feature',
+  ], REASONS.gitOverride);
+  assert.equal(shell('gh api graphql -f query="$Q" -f owner=acme'), REASONS.graphqlBody);
+});
+
 test('concurrent subagent starts cannot exceed the cap', async () => {
   const { maxSubagentsPerSession: cap } = JSON.parse(read('.cursor/workflow/limits.json'));
   const dir = mkdtempSync(join(scratch, 'caps-'));

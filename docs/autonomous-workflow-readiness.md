@@ -105,6 +105,20 @@ Bugbot and the security reviewer reported four findings on `c631a14`. They still
 | `xargs -I` checked only the first input item. | High | Each replacement is checked. A later `main` item is denied. |
 | A later `xargs -I` item could update `main`. | Medium | Same correction as the `xargs -I` finding. |
 
+## Launch helper and false-positive remediation (2026-12-30)
+
+Bugbot and the security reviewer reported eight findings on `3f3f833`. Each one reproduced.
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| `sed` treated filenames and replacement text as commands. | Medium / Low | Only `sed` scripts are scanned, and an `e` command is required before text is executed. |
+| `bash -c 'echo $(pwd)'` was denied. | Medium | A substitution is expanded only when it is the command being launched. |
+| A GraphQL variable field such as `-f owner="$OWNER"` was denied. | Medium | Only a `query` value that is entirely a shell variable is denied. |
+| A partial substitution left a variable push destination unchecked. | Medium | The expanded destination is denied if a variable remains. |
+| `GIT_SSH_COMMAND`, `core.sshCommand`, `core.hooksPath`, and `core.pager` could launch a helper. | High | Those overrides are denied. |
+| Interpreter payloads hid a push by concatenation, Perl `q{}`, or a repeated binary name. | Medium | Those forms are inspected. |
+| A same-line write followed by `bash` or `source` skipped the script text. | Medium | `echo` and `printf` output written on the same line is checked before the file is run. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.
