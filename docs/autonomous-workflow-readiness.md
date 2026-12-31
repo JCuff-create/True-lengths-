@@ -174,6 +174,18 @@ Bugbot reported six findings on `64192ce`.
 | A heredoc write was treated as unreadable before `python` or `node`. | Medium | A same-line heredoc body is recorded and checked before the interpreter runs. |
 | `python3 -W ignore` and `node -r` skipped the written script. | High | Option values are skipped, and any same-line written argument is inspected. |
 
+## IFS, host, alias, interpreter, and secret-dump remediation (2026-12-31)
+
+The security reviewer reported five findings on `64192ce`. Those comments were posted against `f6da28a`, and each finding was still present on that commit.
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| `${IFS:-}`, `${IFS-}`, and `${IFS:0:1}` stayed inside one word. | High | Every `${IFS...}` expansion is treated as whitespace before the command is parsed. |
+| Mixed-case GitHub hosts and an unexpanded write URL skipped the write checks. | High | GitHub host matching ignores case. A write whose URL cannot be inspected is denied. A read-only GitHub `GET` stays allowed. |
+| A shell alias could hide a denied push, merge, or deploy. | High | The alias body is checked when the alias is defined, and a later command that names the alias is checked as that body. |
+| Ruby `%x{}`, Perl `qw()`, and Lua long-bracket strings hid a blocked command. | Medium | Those execute literals are inspected the same way as quoted interpreter commands. |
+| Bare environment dumps and other credential names were allowed. | Medium | Bare `printenv`, `env`, `export -p`, and `declare -x` are denied. Interpreter `getenv` reads and a full environment print are denied. Workflow notes refuse any credential-like assignment name. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.

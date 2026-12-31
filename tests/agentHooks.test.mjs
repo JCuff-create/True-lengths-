@@ -855,6 +855,40 @@ test('expanded heads, git dirs, and interpreter launches stay inspectable', () =
   ]);
 });
 
+test('security review gaps cannot hide a protected write or dump secrets', () => {
+  expectDenied([
+    'git ${IFS:-}push origin main',
+    'git ${IFS-}push origin main',
+    'git ${IFS:0:1}push origin main',
+    'gh pr ${IFS:-}merge',
+    'firebase ${IFS:-}deploy',
+    'curl -X PUT https://api.GitHub.com/repos/synthetic/repo/pulls/1/merge',
+    'curl -X PUT https://API.GITHUB.COM/repos/synthetic/repo/pulls/1/merge',
+    'curl -X PUT https://api.GitHub.com/repos/synthetic/repo/branches/main/protection',
+    'curl -X POST https://API.GITHUB.COM/graphql -d \'{"query":"mutation { mergePullRequest(input:{}) { clientMutationId } }"}\'',
+    'curl -X PUT $U',
+    "shopt -s expand_aliases\nalias gpm='git push origin main'\ngpm",
+    "ruby -e '%x{git push origin main}'",
+    "perl -e 'system qw(git push origin main)'",
+    "lua -e 'os.execute[[git push origin main]]'",
+    'printenv',
+    'env',
+    'export -p',
+    'declare -x',
+    'python3 -c \'import os; print(os.environ.get("GH_TOKEN"))\'',
+    'python3 -c \'import os; print(os.getenv("GH_TOKEN"))\'',
+    'python3 -c \'import os; print(os.environ)\'',
+  ]);
+  expectAllowed([
+    'printenv PATH',
+    'env FOO=1 git status',
+    'declare -x FOO=1',
+    "alias ll='ls -l'",
+    'curl https://api.github.com/repos/synthetic/repo',
+    'curl https://api.GitHub.com/repos/synthetic/repo',
+  ]);
+});
+
 test('concurrent subagent starts cannot exceed the cap', async () => {
   const { maxSubagentsPerSession: cap } = JSON.parse(read('.cursor/workflow/limits.json'));
   const dir = mkdtempSync(join(scratch, 'caps-'));

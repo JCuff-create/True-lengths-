@@ -664,6 +664,11 @@ test('workflow notes refuse credential files and environment dumps', async (t) =
   const refusedExport = await c.wf('escalate', 7, 'dev-a', '--note-file', exported);
   assert.equal(refusedExport.code, 1);
   assert.match(refusedExport.err, /SECRET_NOTE/);
+  const other = join(c.note, '..', 'other.txt');
+  writeFileSync(other, 'PATH=/bin\nFIREBASE_TOKEN=synthetic-token\n');
+  const refusedOther = await c.wf('escalate', 7, 'dev-a', '--note-file', other);
+  assert.equal(refusedOther.code, 1);
+  assert.match(refusedOther.err, /SECRET_NOTE/);
   const ordinary = await c.wf('escalate', 7, 'dev-a', '--note-file', c.note);
   assert.equal(ordinary.code, 0, ordinary.err);
   assert.equal(c.read().issues[7].comments?.some?.((comment) => /synthetic-token/.test(comment.body ?? comment)) ?? false, false);

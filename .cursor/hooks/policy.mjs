@@ -1253,7 +1253,7 @@ function checkHttp(name, args, cmd, ctx) {
       const got = readBodyFile(file, cmd, ctx);
       if (!('text' in got)) return got.reason;
       const text = `${got.text}\n${args.join('\n')}`;
-      if (/api\.github\.com|uploads\.github\.com/.test(text) || /github\.com/.test(got.text)) {
+      if (/api\.github\.com|uploads\.github\.com/i.test(text) || /github\.com/i.test(got.text)) {
         const configMethod = /(?:^|\n)\s*(?:request|-X)\s*=?\s*"?(PUT|POST|PATCH|DELETE)/i.exec(got.text)?.[1] ?? '';
         const methodAt = args.findIndex((a) => a === '-X' || a === '--request' || a.startsWith('-X') || a.startsWith('--request='));
         const argvMethod = methodAt < 0 ? '' : args[methodAt] === '-X' || args[methodAt] === '--request' ? args[methodAt + 1] ?? '' : args[methodAt].replace(/^(?:-X|--request=)/, '');
@@ -1288,7 +1288,12 @@ function checkHttp(name, args, cmd, ctx) {
     else if (/^(https?|xh)$/.test(name) && /^(GET|POST|PUT|PATCH|DELETE)$/i.test(arg)) method = arg;
   }
   const text = [...args, ...bodies].join('\n');
-  if (!/api\.github\.com|uploads\.github\.com/.test(text)) return null;
+  method = (method || (hasBody ? 'POST' : 'GET')).toUpperCase();
+  if (!/api\.github\.com|uploads\.github\.com/i.test(text)) {
+    const write = method !== 'GET' && method !== 'HEAD';
+    if (write && args.some((arg) => /[$`]/.test(arg) && !arg.startsWith('-'))) return uninspectableCommand(ctx);
+    return null;
+  }
   if (/graphql/.test(text)) {
     const reason = checkGraphqlBody(text);
     if (reason) return reason;
@@ -1299,14 +1304,13 @@ function checkHttp(name, args, cmd, ctx) {
     }
     return null;
   }
-  method = (method || (hasBody ? 'POST' : 'GET')).toUpperCase();
   if (method === 'GET' || method === 'HEAD') return null;
   for (const arg of args) {
-    if (!/github\.com/.test(arg) && !/[$`]/.test(arg)) continue;
-    const expanded = /github\.com|[$`]/.test(arg) ? expandWriteTarget(arg) : arg;
-    if (expanded === null && /github\.com|git\/refs|protection|rulesets|pulls\//.test(arg)) return uninspectableCommand(ctx);
-    if (expanded === null) continue;
-    const reason = /github\.com/.test(expanded) && checkApiWrite(expanded, text);
+    if (!/github\.com/i.test(arg) && !/[$`]/.test(arg)) continue;
+    const expanded = /github\.com|[$`]/i.test(arg) ? expandWriteTarget(arg) : arg;
+    if (expanded === null && /github\.com|git\/refs|protection|rulesets|pulls\//i.test(arg)) return uninspectableCommand(ctx);
+    if (expanded === null) return uninspectableCommand(ctx);
+    const reason = /github\.com/i.test(expanded) && checkApiWrite(expanded, text);
     if (reason) return reason;
   }
   return null;
@@ -1381,7 +1385,8 @@ function checkSecretArgs(name, args) {
 const SECRET_ENV = /(API_KEY|SECRET|TOKEN|PASSWORD|PRIVATE_KEY|CREDENTIALS?)/i;
 
 function checkEnvPrint(name, args) {
-  if (name === 'printenv') return args.some((a) => SECRET_ENV.test(a)) ? REASONS.secret : null;
+  if (name === 'printenv') return !args.length || args.some((a) => SECRET_ENV.test(a)) ? REASONS.secret : null;
+  if (name === 'env' && !args.some((a) => !a.startsWith('-') && !/^[A-Za-z_]\w*=/.test(a))) return REASONS.secret;
   if (name === 'echo' || name === 'printf') {
     for (const arg of args) {
       for (const m of arg.matchAll(/\$\{?([A-Za-z_]\w*)(:?\+)?/g)) {
@@ -1404,6 +1409,10 @@ function checkCode(code, ctx, depth) {
     for (const m of joined.matchAll(/\b(?:process\.env|os\.environ|ENV)(?:\.([A-Za-z_]\w*)|\[\s*['"]([A-Za-z_]\w*)['"]\s*\])/g)) {
       if (SECRET_ENV.test(m[1] || m[2] || '')) return REASONS.secret;
     }
+    if (/\b(?:os\.environ|process\.env)\b(?!\s*(?:\.|\[))/.test(joined)) return REASONS.secret;
+  }
+  for (const m of joined.matchAll(/\b(?:os\.environ\.get|os\.getenv|getenv)\(\s*['"]([A-Za-z_]\w*)['"]/g)) {
+    if (SECRET_ENV.test(m[1])) return REASONS.secret;
   }
   if (/pulls\/[^/\s'"]+\/merge|\/merges\b|mergePullRequest|enablePullRequestAutoMerge/.test(joined)) return REASONS.prMerge;
   if (/branches\/[^/\s'"]+\/protection|\/rulesets\b/.test(joined)) return REASONS.protection;
@@ -1416,12 +1425,16 @@ function checkCode(code, ctx, depth) {
         if (reason) return reason;
       }
     }
-    for (const m of text.matchAll(/\bq[qx]?\{([^{}]*)\}|\bq[qx]?\(([^()]*)\)/g)) {
-      const literal = m[1] ?? m[2] ?? '';
+    for (const m of text.matchAll(/\bq[qx]?\{([^{}]*)\}|\bq[qx]?\(([^()]*)\)|%x[{\[(]([^}\])]+)[}\])]|\[\[([^\]]+)\]\]/g)) {
+      const literal = m[1] ?? m[2] ?? m[3] ?? m[4] ?? '';
       if (/\s/.test(literal) && /\b(git|gh|firebase|gcloud)\b/.test(literal)) {
         const reason = checkShell(literal, { ...ctx }, depth + 1);
         if (reason) return reason;
       }
+    }
+    for (const m of text.matchAll(/\b(?:system|exec)\s+qw[(\/]([^)\/]+)[)\/]/g)) {
+      const reason = checkShell(m[1], { ...ctx }, depth + 1);
+      if (reason) return reason;
     }
   }
   for (const m of code.matchAll(/(['"])(git|gh|firebase|gcloud)\1\s*,\s*\[?((?:\s*(['"])[^'"\n]*\4\s*,?)+)/g)) {
@@ -1537,7 +1550,10 @@ function checkCommand(raw, cmd, ctx, depth) {
       if (reason) return reason;
     }
   }
-  if (!words.length) return null;
+  if (!words.length) {
+    const rawName = commandName(raw.find((word) => !/^[A-Za-z_]\w*=/.test(word)) ?? '');
+    return rawName === 'env' || rawName === 'printenv' ? REASONS.secret : null;
+  }
   const name = commandName(words[0]);
   const args = words.slice(1);
 
@@ -1622,6 +1638,25 @@ function checkCommand(raw, cmd, ctx, depth) {
     const exec = args.findIndex((a) => ['-exec', '-execdir', '-ok', '-x', '--exec'].includes(a));
     return exec >= 0 ? checkCommand(args.slice(exec + 1), cmd, { ...ctx }, depth + 1) : null;
   }
+  if (name === 'export' && args.includes('-p')) return REASONS.secret;
+  if ((name === 'declare' || name === 'typeset') && args.includes('-x') && !args.some((a) => a.includes('='))) return REASONS.secret;
+  if (name === 'alias') {
+    ctx.aliases ??= {};
+    for (const arg of args) {
+      const eq = arg.indexOf('=');
+      if (eq < 1) continue;
+      const body = arg.slice(eq + 1);
+      ctx.aliases[arg.slice(0, eq)] = body;
+      const reason = checkShell(body, { ...ctx }, depth + 1);
+      if (reason) return reason;
+    }
+    return null;
+  }
+  if (name === 'unalias') {
+    for (const arg of args) if (ctx.aliases) delete ctx.aliases[arg];
+    return null;
+  }
+  if (ctx.aliases?.[name]) return checkShell([ctx.aliases[name], ...args].join(' '), { ...ctx }, depth + 1);
   if (['export', 'declare', 'typeset', 'set', 'unset', 'local', 'readonly'].includes(name)) return null;
 
   const envReason = checkEnvPrint(name, args);
@@ -1671,7 +1706,7 @@ export function checkShell(text, ctx = {}, depth = 0) {
   if (depth > 8) return 'Command nesting is too deep to inspect.';
   ctx.cwd ||= process.cwd();
   ctx.resolve ||= resolveBranch;
-  const { commands, nested } = parse(String(text).replace(/\$\{IFS\}|\$IFS\b/g, ' '));
+  const { commands, nested } = parse(String(text).replace(/\$\{IFS[^}]*\}|\$IFS\b/g, ' '));
   const saved = { line: ctx.line, outer: ctx.outer, current: ctx.current };
   if (ctx.line) ctx.outer = [...(ctx.outer ?? []), ...ctx.line.filter((c) => c !== ctx.current)];
   ctx.line = commands;
