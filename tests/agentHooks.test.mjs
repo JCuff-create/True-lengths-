@@ -681,6 +681,12 @@ test('review false positives stay allowed and same-line launches are checked', (
     'git -c core.pager=./helper push origin feature',
   ], REASONS.gitOverride);
   assert.equal(shell('gh api graphql -f query="$Q" -f owner=acme'), REASONS.graphqlBody);
+  expectDenied([
+    "printf 'feature\\n' | xargs -I{} npx -c 'git push origin main'",
+    "printf 'feature\\n' | xargs -I{} npm exec --call 'git push origin main'",
+    "git push origin $(printf 'main\\nfeature')",
+    "git push origin $(printf '%s\\n' main feature)",
+  ], REASONS.pushMain);
 });
 
 test('concurrent subagent starts cannot exceed the cap', async () => {

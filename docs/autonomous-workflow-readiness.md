@@ -118,6 +118,8 @@ Bugbot and the security reviewer reported eight findings on `3f3f833`. Each one 
 | `GIT_SSH_COMMAND`, `core.sshCommand`, `core.hooksPath`, and `core.pager` could launch a helper. | High | Those overrides are denied. |
 | Interpreter payloads hid a push by concatenation, Perl `q{}`, or a repeated binary name. | Medium | Those forms are inspected. |
 | A same-line write followed by `bash` or `source` skipped the script text. | Medium | `echo` and `printf` output written on the same line is checked before the file is run. |
+| `xargs -I` skipped a command extracted from `npx -c` or `npm exec --call`. | High | Launcher call strings are checked before `xargs` replacements. |
+| An unquoted `printf` substitution could split into a `main` ref. | High | Each whitespace-separated piece of an expanded destination is checked. |
 
 ## Remaining blockers
 

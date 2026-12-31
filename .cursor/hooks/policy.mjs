@@ -686,8 +686,12 @@ function checkPush(args, ctx) {
       if (literal === null) return REASONS.pushMain;
       if (literal !== dest) {
         if (/[$`]/.test(literal)) return REASONS.pushMain;
-        if (literal.startsWith('+')) return REASONS.force;
-        if (isProtected(literal)) return REASONS.pushMain;
+        // An unquoted substitution is split on whitespace, including newlines.
+        for (const piece of literal.split(/\s+/).filter(Boolean)) {
+          if (piece.startsWith('+')) return REASONS.force;
+          const pieceDest = piece.includes(':') ? piece.slice(piece.lastIndexOf(':') + 1) || piece.slice(0, piece.lastIndexOf(':')) : piece;
+          if (isProtected(pieceDest) || isProtected(piece)) return REASONS.pushMain;
+        }
         continue;
       }
     }
@@ -1260,6 +1264,11 @@ function checkCommand(raw, cmd, ctx, depth) {
     if (!found.chdir || /[$`]/.test(found.chdir)) ctx = { ...ctx, cwdUnknown: true, branch: null };
     else ctx = { ...ctx, cwd: resolvePath(ctx.cwd, found.chdir), branch: null };
   }
+  for (const { call, scriptShell } of found.calls) {
+    const reason = checkShell(call, { ...ctx }, depth + 1)
+      || (INTERPRETERS.test(commandName(scriptShell)) ? checkCode(call, ctx, depth) : null);
+    if (reason) return reason;
+  }
   if (found.xargs) {
     const applied = applyXargs(found.xargs, words, cmd, ctx);
     if (applied.reason) return applied.reason;
@@ -1274,11 +1283,6 @@ function checkCommand(raw, cmd, ctx, depth) {
       words.length = 0;
       words.push(...applied.words);
     }
-  }
-  for (const { call, scriptShell } of found.calls) {
-    const reason = checkShell(call, { ...ctx }, depth + 1)
-      || (INTERPRETERS.test(commandName(scriptShell)) ? checkCode(call, ctx, depth) : null);
-    if (reason) return reason;
   }
   if (depth < 4) {
     for (const alternate of found.alternates) {
