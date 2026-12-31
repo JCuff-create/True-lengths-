@@ -228,6 +228,24 @@ The security reviewer reported one finding on `9714e0f`.
 | --- | --- | --- |
 | `gh` could publish a secret environment expansion in a comment, gist, API field, or variable body. | High | `gh` arguments, stdin, and bodies are checked for the same secret expansions that `echo` already denies. An ordinary body variable stays allowed. |
 
+## Script, destination, and approval remediation (2026-12-31)
+
+Bugbot reported six findings and the security reviewer reported remaining fail-open paths on `be5751d`.
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| A script stored outside the checkout was inspected with the script directory as `cwd`. | High | Script inspection keeps the caller directory, so a `HEAD` push still uses the caller branch. |
+| `bash -o errexit script.sh` treated the option value as the script. | Medium | Shell options that take a separate value are skipped before the script file is read. |
+| `node app data.txt` and Ruby, Perl, or PHP flags hid the launched script. | High | The first script operand stays the script. Those flags no longer consume it. |
+| A script could `source` an unresolved path and hide a second file. | High | A source target is resolved from assignments in the same script, or the command is denied. |
+| A curl write URL with a variable host skipped the GitHub write check. | High | A write whose host cannot be inspected is denied. A literal non-GitHub host stays allowed. |
+| Workflow notes accepted `SECRET_KEY`, `AWS_SECRET_ACCESS_KEY`, `PRIVATE_KEY_PEM`, and `API_KEYS`. | Medium | Those assignment names are refused. `maxTokens` and `PASSWORD_RESET` stay allowed. |
+| Interpreter files were not read from disk. | High | A launched interpreter script, stdin file, and `-r` preload are read and checked for executed commands. |
+| Nested `${IFS:+${IFS:+main}}` hid a push to `main`. | High | Alternate IFS expansions are expanded from the inside out before other IFS forms become spaces. |
+| `npm run`, `make`, and default Git hooks skipped inspection. | High | The package script, make recipe, and executable Git hook are checked before they run. |
+| `find` could dump a secret file. | Medium | `find` that names a secret file and reads it, including through `xargs`, is denied. |
+| An agent could add the `approved` label. | Medium | Adding the `approved` label is denied. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.

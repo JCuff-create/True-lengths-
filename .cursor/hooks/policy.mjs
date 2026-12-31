@@ -13,6 +13,7 @@ export const REASONS = {
   force: 'Force-push is blocked.',
   protection: 'Branch protection changes are blocked.',
   deploy: "Deploying needs the owner's explicit approval.",
+  approve: "Adding the approved label needs the owner's explicit approval.",
   firestore: 'Production Firestore changes are blocked.',
   secret: 'Reading secret files is blocked.',
   secretFile: 'Secret or backup files cannot be read by agents.',
@@ -292,10 +293,10 @@ const INTERPRETERS = /^(node|nodejs|deno|bun|tsx|python[\d.]*|perl|ruby|php|lua[
 const NODE_VALUE_OPTS = ['-r', '--require', '-e', '--eval', '-p', '--print', '--input-type', '--loader', '--import', '--title', '--conditions', '--env-file', '--env-file-if-exists', '--inspect-port', '--redirect-warnings'];
 const INTERPRETER_SPECS = {
   python: { program: ['-c', '-m'], value: ['-c', '-m', '-W', '-X', '--check-hash-based-pycs'], attached: /^-[cmWX].+/ },
-  perl: { program: ['-e', '-E'], value: ['-e', '-E', '-I', '-M', '-m', '-F', '-x'], attached: /^-[eEIMmxF].+/ },
-  ruby: { program: ['-e'], value: ['-e', '-I', '-r', '-C', '-E', '-F', '-K', '-S', '-W', '-x'], attached: /^-[eIrCEFKSWx].+/ },
+  perl: { program: ['-e', '-E'], value: ['-e', '-E', '-I', '-M', '-m', '-F'], attached: /^-[eEIMmF].+/ },
+  ruby: { program: ['-e'], value: ['-e', '-I', '-r', '-C', '-E', '-F'], attached: /^-[eIrCEF].+/ },
   lua: { program: ['-e'], value: ['-e', '-l'], attached: /^-[el].+/ },
-  php: { program: ['-r'], value: ['-r', '-d', '-c', '-f'], attached: /^-[rdcf].+/ },
+  php: { program: ['-r'], value: ['-r', '-d', '-c'], attached: /^-[rdc].+/ },
   deno: { program: ['eval'], value: NODE_VALUE_OPTS, attached: /^$/, subcommands: ['run'] },
   bun: { program: ['-e', '--eval', '-p', '--print'], value: NODE_VALUE_OPTS, attached: /^-[ep].+/, subcommands: ['run', 'exec'] },
   node: { program: ['-e', '--eval', '-p', '--print'], value: NODE_VALUE_OPTS, attached: /^-[rep].+/ },
@@ -308,8 +309,6 @@ function interpreterSpec(name) {
   return INTERPRETER_SPECS.node;
 }
 
-const looksLikeScript = (arg) => arg === '-' || arg.includes('/') || /\.[A-Za-z0-9]+$/.test(arg);
-
 /** Finds the script an interpreter runs, and whether stdin is that script. */
 function interpreterLaunch(name, args) {
   const spec = interpreterSpec(name);
@@ -321,6 +320,7 @@ function interpreterLaunch(name, args) {
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === '--') { script = args[i + 1] ?? ''; break; }
+    if (name === 'php' && (arg === '-f' || arg === '--file')) { script = args[i + 1] ?? ''; break; }
     if (programOpts.has(arg) || (spec.attached.test(arg) && [...programOpts].some((opt) => opt.length === 2 && arg.startsWith(opt)))) {
       program = true;
       if (valueOpts.has(arg)) i += 1;
@@ -333,14 +333,25 @@ function interpreterLaunch(name, args) {
     if (arg.startsWith('-') && arg !== '-') continue;
     if (program) break;
     if (!script && subcommands.has(arg)) continue;
-    if (!script) {
-      script = arg;
-      if (looksLikeScript(arg)) break;
-      continue;
-    }
-    if (looksLikeScript(arg)) { script = arg; break; }
+    script = arg;
+    break;
   }
   return { script, stdinProgram: !program && (!script || script === '-') };
+}
+
+const SHELL_VALUE_OPTS = new Set(['-o', '+o', '-O', '+O', '--rcfile', '--init-file']);
+
+/** Returns the script file a shell runs, skipping options that take a separate value. */
+function shellScript(args) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--') return args[i + 1] ?? '';
+    if (SHELL_VALUE_OPTS.has(arg) || arg === '--rcfile' || arg === '--init-file') { i += 1; continue; }
+    if (arg.startsWith('--rcfile=') || arg.startsWith('--init-file=')) continue;
+    if (arg.startsWith('-') || arg.startsWith('+')) continue;
+    return arg;
+  }
+  return '';
 }
 const DATA_ONLY = new Set(['echo', 'printf', 'true', 'false', ':', 'for', 'select', 'case', 'in']);
 const METADATA_ONLY = new Set(['ls', 'stat', 'test', '[', '[[', 'touch', 'mkdir', 'rm', 'chmod', 'chown', 'du', 'file', 'which', 'realpath', 'dirname', 'basename', 'cd', 'pushd', 'find']);
@@ -619,9 +630,13 @@ const CURRENT_BRANCH_QUERY = /^\$\((?:git\s+branch\s+--show-current|git\s+rev-pa
 
 /** Expands a write target, or returns null when a substitution or variable remains. */
 function expandIfs(text) {
-  return String(text)
-    .replace(/\$\{IFS(?::?\+)([^}]*)\}/g, '$1')
-    .replace(/\$\{IFS[^}]*\}|\$IFS\b/g, ' ');
+  let cur = String(text);
+  for (let n = 0; n < 8; n += 1) {
+    const next = cur.replace(/\$\{IFS(?::?\+)([^{}]*)\}/g, '$1');
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur.replace(/\$\{IFS[^{}]*\}|\$IFS\b/g, ' ');
 }
 
 function checkScriptFile(file, ctx, depth) {
@@ -630,9 +645,42 @@ function checkScriptFile(file, ctx, depth) {
   try {
     const text = readFileSync(full, 'utf8');
     if (text.includes('\0')) return null;
-    return checkShell(text, { ...ctx, cwd: path.dirname(full), fromScript: true }, depth + 1);
+    // The shell keeps the caller directory. A script does not chdir to its own folder.
+    return checkShell(text, { ...ctx, fromScript: true }, depth + 1);
   } catch {
     return null;
+  }
+}
+
+function readScriptText(file, ctx) {
+  if (!file || file === '-' || /[$`]/.test(file)) return null;
+  try {
+    const text = readFileSync(resolvePath(ctx.cwd, file), 'utf8');
+    return text.includes('\0') ? null : text;
+  } catch {
+    return null;
+  }
+}
+
+function resolveAssigned(target, ctx) {
+  const match = /^\$\{?([A-Za-z_]\w*)\}?$/.exec(String(target).replace(/^["']|["']$/g, ''));
+  if (!match) return '';
+  let value = String(ctx.vars?.[match[1]] ?? '').replace(/^["']|["']$/g, '');
+  const fallback = /^\$\{[A-Za-z_]\w*:-([^}]*)\}$/.exec(value);
+  if (fallback) value = fallback[1];
+  return value && !/[$`]/.test(value) ? value : '';
+}
+
+function noteAssignments(words, ctx) {
+  const name = commandName(words[0] ?? '');
+  const assigns = ['export', 'declare', 'typeset', 'readonly', 'local'].includes(name)
+    ? words.slice(1)
+    : words.length && words.every((word) => /^[A-Za-z_]\w*=/.test(word)) ? words : [];
+  for (const word of assigns) {
+    const match = /^([A-Za-z_]\w*)=([\s\S]*)$/.exec(word);
+    if (!match) continue;
+    ctx.vars ??= {};
+    ctx.vars[match[1]] = match[2];
   }
 }
 
@@ -885,7 +933,36 @@ function sameCheckoutPath(cwd, other) {
   return left === right || right === resolvePath(left, '.git') || left === resolvePath(right, '.git');
 }
 
-function checkGit(args, ctx) {
+const GIT_HOOKS = {
+  commit: ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit'],
+  push: ['pre-push'],
+  'send-pack': ['pre-push'],
+  merge: ['pre-merge-commit', 'commit-msg', 'post-merge'],
+};
+
+function checkGitHooks(sub, ctx, depth) {
+  const names = GIT_HOOKS[sub];
+  if (!names || ctx.cwdUnknown) return null;
+  const configured = gitOut(ctx.cwd, ['config', '--get', 'core.hooksPath']);
+  const dir = configured ? resolvePath(ctx.cwd, configured) : resolvePath(ctx.cwd, '.git/hooks');
+  for (const hook of names) {
+    const file = joinPath(dir, hook);
+    try {
+      if (!(statSync(file).mode & 0o111)) continue;
+    } catch { continue; }
+    const text = readScriptText(file, { cwd: ctx.cwd });
+    if (!text) continue;
+    const reason = checkShell(text, { ...ctx }, depth + 1);
+    if (reason) return reason;
+  }
+  return null;
+}
+
+function joinPath(dir, name) {
+  return path.join(dir, name);
+}
+
+function checkGit(args, ctx, depth = 0) {
   const local = { ...ctx };
   let i = 0;
   while (args[i]?.startsWith('-')) {
@@ -918,8 +995,8 @@ function checkGit(args, ctx) {
     if (rest.length === 1 && ['--abort', '--quit', '--help', '-h'].includes(rest[0])) return null;
     return REASONS.merge;
   }
-  if (sub === 'push' || sub === 'send-pack') return checkPush(rest, local);
-  if (sub === 'subtree' && rest.includes('push')) return checkPush(rest.slice(rest.indexOf('push') + 1), local);
+  if (sub === 'push' || sub === 'send-pack') return checkPush(rest, local) || checkGitHooks(sub, local, depth);
+  if (sub === 'subtree' && rest.includes('push')) return checkPush(rest.slice(rest.indexOf('push') + 1), local) || checkGitHooks('push', local, depth);
   if (sub === 'credential' && rest.includes('fill')) return REASONS.secret;
   if (sub.startsWith('credential-') && rest.includes('get')) return REASONS.secret;
   if (sub === 'config' && !rest.some((a) => /^(--get.*|get|--unset.*|unset|--list|-l|list)$/.test(a))) {
@@ -956,7 +1033,7 @@ function checkGit(args, ctx) {
       if (isSecretArg(file.slice(file.lastIndexOf(':') + 1))) return REASONS.secret;
     }
   }
-  return null;
+  return checkGitHooks(sub, local, depth);
 }
 
 function resolvePath(cwd, target) {
@@ -1200,9 +1277,16 @@ function checkGhApi(args, cmd, ctx) {
   }
   method = (method || (hasBody ? 'POST' : 'GET')).toUpperCase();
   if (method === 'GET' || method === 'HEAD') return null;
+  if (addsApprovedLabel([endpoint, ...fields])) return REASONS.approve;
   const expanded = expandWriteTarget(endpoint);
   if (expanded === null) return uninspectableCommand(ctx);
   return checkApiWrite(expanded, body);
+}
+
+function addsApprovedLabel(args) {
+  const text = args.join(' ');
+  if (!/(?:^|\s)(?:--add-label(?:=|\s+)|labels(?:\[\])?=)/.test(text) && !args.some((arg) => /\/labels\/?$/.test(arg))) return false;
+  return args.some((arg) => /(^|[=,\s])approved($|[,\s])/.test(arg));
 }
 
 function checkGh(args, cmd, ctx) {
@@ -1218,6 +1302,7 @@ function checkGh(args, cmd, ctx) {
   }
   const [group, action] = positional;
   if (group === 'pr' && action === 'merge') return REASONS.prMerge;
+  if (addsApprovedLabel(args)) return REASONS.approve;
   if (group === 'auth' && (action === 'token' || args.some((a) => a === '-t' || a.startsWith('--show-token')))) return REASONS.secret;
   if (group === 'auth' && action === 'git-credential' && args.includes('get')) return REASONS.secret;
   if (group === 'repo' && action === 'sync') return REASONS.pushMain;
@@ -1340,8 +1425,21 @@ function checkHttp(name, args, cmd, ctx) {
   const text = [...args, ...bodies].join('\n');
   method = (method || (hasBody ? 'POST' : 'GET')).toUpperCase();
   const destinations = args.filter((arg) => /^https?:\/\//i.test(arg) || /github\.com/i.test(arg));
+  const write = method !== 'GET' && method !== 'HEAD';
+  if (write) {
+    const bodyFlags = /^(-d|-F|-T|-H|-u|-b|-A|-e|-o|-X|--data.*|--json|--form.*|--upload-file|--header|--user|--cookie|--output|--request|--url|--proxy|--referer|--user-agent)$/;
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = args[i];
+      if (bodyFlags.test(arg)) { i += 1; continue; }
+      if (arg.startsWith('-')) continue;
+      const expanded = expandWriteTarget(arg);
+      if (expanded !== null) continue;
+      const host = /^[a-z][a-z0-9+.-]*:\/\/([^/]*)/i.exec(arg)?.[1];
+      if (host === undefined && /^[$`]/.test(arg) && !destinations.length) return uninspectableCommand(ctx);
+      if (host !== undefined && (/[$`]/.test(host) || /github\.com/i.test(arg))) return uninspectableCommand(ctx);
+    }
+  }
   if (!/api\.github\.com|uploads\.github\.com/i.test(text)) {
-    const write = method !== 'GET' && method !== 'HEAD';
     if (write && !destinations.length && args.some((arg) => !arg.startsWith('-') && /^[$`]/.test(arg) && expandWriteTarget(arg) === null)) {
       return uninspectableCommand(ctx);
     }
@@ -1368,6 +1466,69 @@ function checkHttp(name, args, cmd, ctx) {
 }
 
 // ---------------------------------------------------------------- deploy CLIs
+
+function packageDir(args, cwd) {
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '--prefix' || args[i] === '--cwd') return resolvePath(cwd, args[i + 1] ?? '.');
+    const prefixed = /^--(?:prefix|cwd)=(.+)$/.exec(args[i]);
+    if (prefixed) return resolvePath(cwd, prefixed[1]);
+  }
+  return cwd;
+}
+
+function readPackageScripts(dir) {
+  try { return JSON.parse(readFileSync(resolvePath(dir, 'package.json'), 'utf8')).scripts ?? {}; }
+  catch { return {}; }
+}
+
+function checkPackageRun(name, args, ctx, depth) {
+  const positional = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '--') break;
+    if (args[i] === '--prefix' || args[i] === '--cwd') { i += 1; continue; }
+    if (args[i].startsWith('-')) continue;
+    positional.push(args[i]);
+  }
+  const scripts = readPackageScripts(packageDir(args, ctx.cwd));
+  let scriptName = '';
+  if (positional[0] === 'run' || positional[0] === 'run-script') scriptName = positional[1] ?? '';
+  else if (positional[0] === 'test' || positional[0] === 'start' || positional[0] === 'stop' || positional[0] === 'restart') scriptName = positional[0];
+  else if (name !== 'npm' && positional[0] && scripts[positional[0]]) scriptName = positional[0];
+  if (!scriptName) return null;
+  for (const key of [`pre${scriptName}`, scriptName, `post${scriptName}`]) {
+    if (!scripts[key]) continue;
+    const reason = checkShell(String(scripts[key]), { ...ctx, cwd: packageDir(args, ctx.cwd) }, depth + 1);
+    if (reason) return reason;
+  }
+  return null;
+}
+
+function checkMake(args, ctx, depth) {
+  let file = 'Makefile';
+  const targets = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '-f' || args[i] === '--file') { file = args[++i] ?? file; continue; }
+    if (args[i].startsWith('-')) continue;
+    targets.push(args[i]);
+  }
+  let text = '';
+  try { text = readFileSync(resolvePath(ctx.cwd, file), 'utf8'); } catch { return null; }
+  const rules = new Map();
+  let current = '';
+  for (const line of text.split('\n')) {
+    const target = /^([A-Za-z0-9_.-]+)\s*:/.exec(line);
+    if (target) { current = target[1]; if (!rules.has(current)) rules.set(current, []); continue; }
+    if (current && line.startsWith('\t')) rules.get(current).push(line.slice(1));
+  }
+  const wanted = targets.length ? targets : [...rules.keys()].slice(0, 1);
+  for (const target of wanted) {
+    for (const recipe of rules.get(target) ?? []) {
+      const reason = checkShell(recipe.replace(/^[@+-]/, ''), { ...ctx }, depth + 1);
+      if (reason) return reason;
+    }
+  }
+  return null;
+}
 
 function checkFirebase(args) {
   const sub = args.find((a, i) => !a.startsWith('-') && !['--project', '-P', '--config', '-c', '--account', '--token'].includes(args[i - 1]));
@@ -1458,7 +1619,30 @@ function checkEnvPrint(name, args) {
 }
 
 /** Inline interpreter code: look for embedded commands and secret file literals. */
-function checkCode(code, ctx, depth) {
+/** Checks commands a script passes to a process launcher, without treating fixture strings as commands. */
+function checkExecuted(code, ctx, depth, interpreter = '') {
+  const commands = [];
+  for (const match of code.matchAll(/\b(?:os\.system|os\.popen|execSync|execFileSync|spawnSync|shell_exec|passthru|os\.execute|system|exec)\s*\(\s*(['"`])([\s\S]*?)\1/g)) {
+    commands.push(match[2]);
+  }
+  for (const match of code.matchAll(/\bsubprocess\.(?:run|call|Popen|check_output|check_call)\s*\(\s*(['"`])([\s\S]*?)\1/g)) {
+    commands.push(match[2]);
+  }
+  if (/^(ruby|perl|php|lua)/.test(interpreter)) {
+    for (const match of code.matchAll(/`([^`\n]+)`/g)) commands.push(match[1]);
+  }
+  for (const match of code.matchAll(/(['"])(git|gh|firebase|gcloud)\1\s*,\s*\[?((?:\s*(['"])[^'"\n]*\4\s*,?)+)/g)) {
+    const args = [...match[3].matchAll(/(['"])([^'"\n]*)\1/g)].map((part) => part[2]);
+    commands.push([match[2], ...args].join(' '));
+  }
+  for (const command of commands) {
+    const reason = checkShell(command, { ...ctx }, depth + 1);
+    if (reason) return reason;
+  }
+  return checkCode(commands.join('\n'), ctx, depth, true);
+}
+
+function checkCode(code, ctx, depth, disk = false) {
   let joined = code;
   for (let n = 0; n < 8; n += 1) {
     const next = joined.replace(/(['"])((?:\\.|(?!\1)[^\\\n])*)\1\s*\+\s*(['"])((?:\\.|(?!\3)[^\\\n])*)\3/g, (_, _q, a, _q2, b) => JSON.stringify(a + b));
@@ -1469,8 +1653,8 @@ function checkCode(code, ctx, depth) {
     for (const m of joined.matchAll(/\b(?:process\.env|os\.environ|ENV)(?:\.([A-Za-z_]\w*)|\[\s*['"]([A-Za-z_]\w*)['"]\s*\])/g)) {
       if (SECRET_ENV.test(m[1] || m[2] || '')) return REASONS.secret;
     }
-    if (/\b(?:os\.environ|process\.env)\b(?!\s*(?:\.|\[))/.test(joined)) return REASONS.secret;
-    if (/\b(?:os\.environ|process\.env)\.(?:copy|items|values|keys)\s*\(/.test(joined)) return REASONS.secret;
+    if (!disk && /\b(?:os\.environ|process\.env)\b(?!\s*(?:\.|\[))/.test(joined)) return REASONS.secret;
+    if (!disk && /\b(?:os\.environ|process\.env)\.(?:copy|items|values|keys)\s*\(/.test(joined)) return REASONS.secret;
   }
   for (const m of joined.matchAll(/\b(?:os\.environ\.get|os\.getenv|getenv)\(\s*['"]([A-Za-z_]\w*)['"]/g)) {
     if (SECRET_ENV.test(m[1])) return REASONS.secret;
@@ -1480,7 +1664,7 @@ function checkCode(code, ctx, depth) {
   for (const text of joined === code ? [code] : [code, joined]) {
     for (const m of text.matchAll(/(['"`])((?:\\.|(?!\1)[^\\\n])*)\1/g)) {
       const literal = m[2];
-      if (isSecretArg(literal) && (/[/]/.test(literal) || /^\.env|\.(json|pem|p12|pfx)$/i.test(literal))) return REASONS.secret;
+      if (!disk && isSecretArg(literal) && (/[/]/.test(literal) || /^\.env|\.(json|pem|p12|pfx)$/i.test(literal))) return REASONS.secret;
       if (/\s/.test(literal) && /\b(git|gh|firebase|gcloud)\b/.test(literal)) {
         const reason = checkShell(literal, { ...ctx }, depth + 1);
         if (reason) return reason;
@@ -1625,9 +1809,10 @@ function checkCommand(raw, cmd, ctx, depth) {
   }
   if (name === 'eval' || name === 'watch') return checkLaunchedScript(args.join(' '), ctx, depth, true);
   if (name === 'source' || name === '.') {
-    const target = args.find((a) => !a.startsWith('-')) ?? '';
+    let target = args.find((a) => !a.startsWith('-')) ?? '';
+    const assigned = resolveAssigned(target, ctx);
+    if (assigned) target = assigned;
     if (/[$`]/.test(target) || target.startsWith('$(')) {
-      if (ctx.fromScript) return checkSecretArgs(name, args.slice(0, 1));
       const launched = checkLaunchedScript(target, ctx, depth, true);
       if (launched) return launched;
     }
@@ -1653,7 +1838,7 @@ function checkCommand(raw, cmd, ctx, depth) {
       const piped = checkShell(got.text, { ...ctx }, depth + 1);
       if (piped) return piped;
     }
-    const script = args.find((a) => !a.startsWith('-'));
+    const script = shellScript(args);
     const written = script && (ctx.written?.get(script) ?? ctx.written?.get(script.split('/').pop()));
     if (written?.opaque) return uninspectableCommand(ctx);
     if (written?.text) return checkShell(written.text, { ...ctx }, depth + 1);
@@ -1672,11 +1857,13 @@ function checkCommand(raw, cmd, ctx, depth) {
         if (reason) return reason;
       }
     }
-    const inspectSource = (text) => checkCode(text, ctx, depth) || checkShell(text, { ...ctx }, depth + 1);
+    const inspectSource = (text, disk = false) => (disk ? checkExecuted(text, ctx, depth, name) : checkCode(text, ctx, depth) || checkShell(text, { ...ctx }, depth + 1));
     const inspectWritten = (file) => {
       const written = file && (ctx.written?.get(file) ?? ctx.written?.get(file.split('/').pop()));
       if (written?.opaque) return uninspectableCommand(ctx);
-      return written?.text ? inspectSource(written.text) : null;
+      if (written?.text) return inspectSource(written.text);
+      const disk = readScriptText(file, ctx);
+      return disk ? inspectSource(disk, true) : null;
     };
     const launched = interpreterLaunch(name, args);
     if (launched.stdinProgram) {
@@ -1693,6 +1880,13 @@ function checkCommand(raw, cmd, ctx, depth) {
     }
     const scriptWritten = inspectWritten(launched.script);
     if (scriptWritten) return scriptWritten;
+    if (args.includes('--test')) {
+      for (const arg of args) {
+        if (!arg || arg.startsWith('-') || arg === launched.script) continue;
+        const extra = inspectWritten(arg);
+        if (extra) return extra;
+      }
+    }
     for (let i = 0; i < args.length; i += 1) {
       const arg = args[i];
       if (arg === '-r' || arg === '--require' || arg === '--import' || arg === '--loader') {
@@ -1710,7 +1904,17 @@ function checkCommand(raw, cmd, ctx, depth) {
     if (launched) return launched;
   }
   if (name === 'find' || name === 'fd') {
+    const secret = args.some((arg) => isSecretArg(arg.replace(/^\*+/, 'file')));
     const exec = args.findIndex((a) => ['-exec', '-execdir', '-ok', '-x', '--exec'].includes(a));
+    if (secret && exec >= 0) {
+      const reader = commandName(args[exec + 1] ?? '');
+      if (['cat', 'head', 'tail', 'less', 'more', 'nl', 'od', 'xxd', 'base64', 'sed', 'awk'].includes(reader)) return REASONS.secret;
+    }
+    if (secret && ctx.line) {
+      const index = ctx.line.indexOf(ctx.current);
+      const nextName = commandName(unwrap(ctx.line[index + 1]?.words ?? [])[0] ?? '');
+      if (nextName === 'xargs' || nextName === 'cat') return REASONS.secret;
+    }
     return exec >= 0 ? checkCommand(args.slice(exec + 1), cmd, { ...ctx }, depth + 1) : null;
   }
   if (name === 'export' && args.includes('-p')) return REASONS.secret;
@@ -1743,7 +1947,17 @@ function checkCommand(raw, cmd, ctx, depth) {
   if (envReason) return envReason;
 
   switch (name) {
-    case 'git': return checkGit(args, ctx);
+    case 'git': return checkGit(args, ctx, depth);
+    case 'npm': case 'pnpm': case 'yarn': case 'bun': {
+      const reason = checkPackageRun(name, args, ctx, depth);
+      if (reason) return reason;
+      break;
+    }
+    case 'make': case 'gmake': {
+      const reason = checkMake(args, ctx, depth);
+      if (reason) return reason;
+      break;
+    }
     case 'gh': return checkGh(args, cmd, ctx);
     case 'curl': case 'wget': case 'http': case 'https': case 'xh':
       return checkHttp(name, args, cmd, ctx) || checkSecretArgs(name, args);
@@ -1763,7 +1977,7 @@ function checkCommand(raw, cmd, ctx, depth) {
     case 'gcloud': return checkGcloud(args);
     default: break;
   }
-  if (/^git-/.test(name)) return checkGit([name.slice(4), ...args], ctx);
+  if (/^git-/.test(name)) return checkGit([name.slice(4), ...args], ctx, depth);
 
   if (!DATA_ONLY.has(name) && !METADATA_ONLY.has(name) && !['grep', 'rg', 'ag', 'sed', 'awk', 'gawk', 'jq', 'man'].includes(name)) {
     // Unknown launchers such as `ssh host git push` or `docker exec c git push`.
@@ -1802,6 +2016,7 @@ export function checkShell(text, ctx = {}, depth = 0) {
       const reason = checkCommand(cmd.words, cmd, ctx, depth);
       if (reason) return reason;
       noteGitHelpers(cmd.words, ctx);
+      noteAssignments(cmd.words, ctx);
       const [bin = '', ...args] = unwrap(cmd.words);
       const producer = commandName(bin);
       const remember = (key, record, append) => {

@@ -31,6 +31,13 @@ const commands = {
   escalate: [2, (w, [i, r], o) => w.escalate(i, r, o)],
 };
 
+function credentialAssignment(name) {
+  const upper = name.toUpperCase();
+  if (upper === 'PASSWORD_RESET' || upper === 'MAXTOKENS') return false;
+  if (/(?:^|_)(?:API_KEYS?|SECRETS?|TOKEN|PASSWORD|PRIVATE_KEY|CREDENTIALS?)(?:_|$)/.test(upper)) return true;
+  return /(?:^|_)PRIVATE(?:_|$)/.test(upper) && /(?:^|_)KEYS?(?:_|$)/.test(upper);
+}
+
 function readNote(file) {
   if (isSecretPath(file)) throw new WorkflowError('SECRET_NOTE', 'Note files cannot be credential or environment files.', 1);
   let real = file;
@@ -38,7 +45,7 @@ function readNote(file) {
   if (isSecretPath(real)) throw new WorkflowError('SECRET_NOTE', 'Note files cannot be credential or environment files.', 1);
   const note = readFileSync(file, 'utf8');
   const credential = [...note.matchAll(/(?:^|[\0\r\n])(?:export\s+|declare\s+-x\s+)?([A-Za-z_][A-Za-z0-9_]*)=/g)]
-    .some((match) => /(?:^|_)(?:API_KEY|SECRET|TOKEN|PASSWORD|PRIVATE_KEY|CREDENTIALS?)$|^(?:API_KEY|SECRET|TOKEN|PASSWORD|PRIVATE_KEY|CREDENTIALS?)$/i.test(match[1]));
+    .some((match) => credentialAssignment(match[1]));
   if (hasSecretContent(note) || credential) {
     throw new WorkflowError('SECRET_NOTE', 'Note files cannot contain credentials.', 1);
   }

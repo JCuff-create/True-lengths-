@@ -669,6 +669,18 @@ test('workflow notes refuse credential files and environment dumps', async (t) =
   const refusedOther = await c.wf('escalate', 7, 'dev-a', '--note-file', other);
   assert.equal(refusedOther.code, 1);
   assert.match(refusedOther.err, /SECRET_NOTE/);
+  for (const [name, body] of [
+    ['secret-key.txt', 'SECRET_KEY=synthetic-token\n'],
+    ['aws-secret.txt', 'AWS_SECRET_ACCESS_KEY=synthetic-token\n'],
+    ['private-pem.txt', 'PRIVATE_KEY_PEM=synthetic-token\n'],
+    ['api-keys.txt', 'API_KEYS=synthetic-token\n'],
+  ]) {
+    const file = join(c.note, '..', name);
+    writeFileSync(file, body);
+    const refused = await c.wf('escalate', 7, 'dev-a', '--note-file', file);
+    assert.equal(refused.code, 1, name);
+    assert.match(refused.err, /SECRET_NOTE/);
+  }
   const configNote = join(c.note, '..', 'config-note.txt');
   writeFileSync(configNote, 'maxTokens=128\nPASSWORD_RESET=enabled\n');
   const ordinary = await c.wf('escalate', 7, 'dev-a', '--note-file', configNote);
