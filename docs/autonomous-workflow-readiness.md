@@ -246,6 +246,27 @@ Bugbot reported six findings and the security reviewer reported remaining fail-o
 | `find` could dump a secret file. | Medium | `find` that names a secret file and reads it, including through `xargs`, is denied. |
 | An agent could add the `approved` label. | Medium | Adding the `approved` label is denied. |
 
+## Package, hook, and reader remediation (2026-12-31)
+
+Bugbot reported six findings on `0807278`.
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| `bun run` skipped the package script. | Medium | `bun` package scripts are inspected before the interpreter launch. |
+| `curl --url` skipped a variable host. | High | The `--url` destination is checked the same way as a positional URL. |
+| A linked worktree skipped Git hook inspection. | Medium | Hook inspection uses the repository hooks path, including a linked worktree. |
+| `make` treated a leading `.PHONY` as the default target. | Medium | The default target skips special names that start with `.`. |
+| A child shell could change the file a later `source` reads. | High | Child shells get a copy of tracked assignments. A sourced script still shares them. |
+| `find` could dump a secret file through `grep`. | Medium | `grep` and the same readers are denied after `find` names a secret file. |
+
+## Script launch remediation (2026-12-31)
+
+The security reviewer reported one High finding on `0807278`.
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| A script path with `$`, a process substitution, stdin, or a startup file skipped inspection. | High | The path is resolved from an earlier assignment, or the command is denied. Process substitutions, stdin scripts, `bash < file`, `--rcfile`, `--init-file`, and `BASH_ENV` are inspected. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.

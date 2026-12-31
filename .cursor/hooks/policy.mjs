@@ -639,27 +639,124 @@ function expandIfs(text) {
   return cur.replace(/\$\{IFS[^{}]*\}|\$IFS\b/g, ' ');
 }
 
-function checkScriptFile(file, ctx, depth) {
-  if (!file || /[$`]/.test(file)) return null;
+function copyCtx(ctx) {
+  return { ...ctx, vars: ctx.vars ? { ...ctx.vars } : ctx.vars };
+}
+
+const STDIN_SCRIPT = /^(-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/;
+
+function checkScriptFile(file, ctx, depth, shareVars = false) {
+  if (!file || STDIN_SCRIPT.test(file) || /[$`]/.test(file)) return null;
   const full = resolvePath(ctx.cwd, file);
   try {
     const text = readFileSync(full, 'utf8');
     if (text.includes('\0')) return null;
     // The shell keeps the caller directory. A script does not chdir to its own folder.
-    return checkShell(text, { ...ctx, fromScript: true }, depth + 1);
+    // A sourced script shares assignments. A launched script runs in a child shell.
+    if (shareVars) ctx.vars ??= {};
+    const next = shareVars ? { ...ctx, fromScript: true } : { ...copyCtx(ctx), fromScript: true };
+    return checkShell(text, next, depth + 1);
   } catch {
     return null;
   }
 }
 
 function readScriptText(file, ctx) {
-  if (!file || file === '-' || /[$`]/.test(file)) return null;
+  if (!file || STDIN_SCRIPT.test(file) || /[$`]/.test(file)) return null;
   try {
     const text = readFileSync(resolvePath(ctx.cwd, file), 'utf8');
     return text.includes('\0') ? null : text;
   } catch {
     return null;
   }
+}
+
+function resolveScriptOperand(script, ctx) {
+  const raw = String(script ?? '');
+  const assigned = resolveAssigned(raw, ctx);
+  if (assigned) return assigned;
+  if (!/[$`]/.test(raw) || /`/.test(raw)) return raw;
+  let unresolved = false;
+  const expanded = raw.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (all, braced, bare) => {
+    const value = String(ctx.vars?.[braced || bare] ?? '').replace(/^["']|["']$/g, '');
+    if (!value || /[$`]/.test(value)) { unresolved = true; return all; }
+    return value;
+  });
+  return unresolved ? raw : expanded;
+}
+
+/** Returns the script text a process substitution writes, or a denial when that text is unknown. */
+function substitutionScript(word, ctx) {
+  const body = /^\$\(([\s\S]*)\)$/.exec(word)?.[1] ?? /^`([\s\S]*)`$/.exec(word)?.[1];
+  if (body == null) return null;
+  const { commands, nested } = parse(body);
+  if (nested.length || commands.length !== 1) return { reason: uninspectableCommand(ctx) };
+  const got = producerOutput(commands[0], commands[0], ctx);
+  if (!('text' in got)) return { reason: uninspectableCommand(ctx) };
+  return got;
+}
+
+function checkStdinScript(cmd, ctx, inspect) {
+  let saw = false;
+  for (const body of cmd.bodies ?? []) {
+    saw = true;
+    const reason = inspect(body);
+    if (reason) return reason;
+  }
+  if (cmd.piped) {
+    saw = true;
+    const got = producerOutput(cmd.piped, cmd, ctx);
+    if (!('text' in got)) return uninspectableCommand(ctx);
+    const reason = inspect(got.text);
+    if (reason) return reason;
+  }
+  for (const file of cmd.inputs ?? []) {
+    saw = true;
+    if (!file || STDIN_SCRIPT.test(file) || /[$`]/.test(file)) return uninspectableCommand(ctx);
+    const written = ctx.written?.get(file) ?? ctx.written?.get(file.split('/').pop());
+    if (written?.opaque) return uninspectableCommand(ctx);
+    const text = written?.text ?? readScriptText(file, ctx);
+    if (text == null) return uninspectableCommand(ctx);
+    const reason = inspect(text);
+    if (reason) return reason;
+  }
+  return saw ? null : uninspectableCommand(ctx);
+}
+
+function checkScriptOperand(script, ctx, cmd, inspectFile, inspectText) {
+  const target = resolveScriptOperand(script, ctx);
+  if (!target) return null;
+  const produced = substitutionScript(target, ctx);
+  if (produced) {
+    if (produced.reason) return produced.reason;
+    if ('text' in produced) return inspectText(produced.text);
+    return uninspectableCommand(ctx);
+  }
+  if (STDIN_SCRIPT.test(target)) return checkStdinScript(cmd, ctx, inspectText);
+  if (/[$`]/.test(target)) return uninspectableCommand(ctx);
+  const written = ctx.written?.get(target) ?? ctx.written?.get(target.split('/').pop());
+  if (written?.opaque) return uninspectableCommand(ctx);
+  if (written?.text) return inspectText(written.text);
+  return inspectFile(target);
+}
+
+function shellStartupFiles(args) {
+  const files = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--rcfile' || arg === '--init-file') files.push(args[++i] ?? '');
+    else if (arg.startsWith('--rcfile=')) files.push(arg.slice('--rcfile='.length));
+    else if (arg.startsWith('--init-file=')) files.push(arg.slice('--init-file='.length));
+  }
+  return files;
+}
+
+function startupAssignment(raw, ctx, name) {
+  for (let i = raw.length - 1; i >= 0; i -= 1) {
+    const match = new RegExp(`^${name}=([\\s\\S]*)$`).exec(raw[i]);
+    if (match) return match[1].replace(/^["']|["']$/g, '');
+  }
+  return String(ctx.vars?.[name] ?? '').replace(/^["']|["']$/g, '');
 }
 
 function resolveAssigned(target, ctx) {
@@ -944,7 +1041,8 @@ function checkGitHooks(sub, ctx, depth) {
   const names = GIT_HOOKS[sub];
   if (!names || ctx.cwdUnknown) return null;
   const configured = gitOut(ctx.cwd, ['config', '--get', 'core.hooksPath']);
-  const dir = configured ? resolvePath(ctx.cwd, configured) : resolvePath(ctx.cwd, '.git/hooks');
+  const resolved = gitOut(ctx.cwd, ['rev-parse', '--git-path', 'hooks']);
+  const dir = configured ? resolvePath(ctx.cwd, configured) : resolved ? resolvePath(ctx.cwd, resolved) : resolvePath(ctx.cwd, '.git/hooks');
   for (const hook of names) {
     const file = joinPath(dir, hook);
     try {
@@ -952,7 +1050,7 @@ function checkGitHooks(sub, ctx, depth) {
     } catch { continue; }
     const text = readScriptText(file, { cwd: ctx.cwd });
     if (!text) continue;
-    const reason = checkShell(text, { ...ctx }, depth + 1);
+    const reason = checkShell(text, copyCtx(ctx), depth + 1);
     if (reason) return reason;
   }
   return null;
@@ -1424,12 +1522,25 @@ function checkHttp(name, args, cmd, ctx) {
   }
   const text = [...args, ...bodies].join('\n');
   method = (method || (hasBody ? 'POST' : 'GET')).toUpperCase();
-  const destinations = args.filter((arg) => /^https?:\/\//i.test(arg) || /github\.com/i.test(arg));
+  const destinations = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--url') destinations.push(args[i + 1] ?? '');
+    else if (arg.startsWith('--url=')) destinations.push(arg.slice(6));
+    else if (/^https?:\/\//i.test(arg) || /github\.com/i.test(arg)) destinations.push(arg);
+  }
   const write = method !== 'GET' && method !== 'HEAD';
   if (write) {
-    const bodyFlags = /^(-d|-F|-T|-H|-u|-b|-A|-e|-o|-X|--data.*|--json|--form.*|--upload-file|--header|--user|--cookie|--output|--request|--url|--proxy|--referer|--user-agent)$/;
+    const bodyFlags = /^(-d|-F|-T|-H|-u|-b|-A|-e|-o|-X|--data.*|--json|--form.*|--upload-file|--header|--user|--cookie|--output|--request|--proxy|--referer|--user-agent)$/;
     for (let i = 0; i < args.length; i += 1) {
       const arg = args[i];
+      const flagged = arg === '--url' ? args[i + 1] ?? '' : arg.startsWith('--url=') ? arg.slice(6) : '';
+      if (flagged) {
+        const host = /^[a-z][a-z0-9+.-]*:\/\/([^/]*)/i.exec(flagged)?.[1];
+        if (host !== undefined && (/[$`]/.test(host) || /github\.com/i.test(flagged))) return uninspectableCommand(ctx);
+        if (arg === '--url') i += 1;
+        continue;
+      }
       if (bodyFlags.test(arg)) { i += 1; continue; }
       if (arg.startsWith('-')) continue;
       const expanded = expandWriteTarget(arg);
@@ -1497,7 +1608,7 @@ function checkPackageRun(name, args, ctx, depth) {
   if (!scriptName) return null;
   for (const key of [`pre${scriptName}`, scriptName, `post${scriptName}`]) {
     if (!scripts[key]) continue;
-    const reason = checkShell(String(scripts[key]), { ...ctx, cwd: packageDir(args, ctx.cwd) }, depth + 1);
+    const reason = checkShell(String(scripts[key]), { ...copyCtx(ctx), cwd: packageDir(args, ctx.cwd) }, depth + 1);
     if (reason) return reason;
   }
   return null;
@@ -1520,10 +1631,10 @@ function checkMake(args, ctx, depth) {
     if (target) { current = target[1]; if (!rules.has(current)) rules.set(current, []); continue; }
     if (current && line.startsWith('\t')) rules.get(current).push(line.slice(1));
   }
-  const wanted = targets.length ? targets : [...rules.keys()].slice(0, 1);
+  const wanted = targets.length ? targets : [...rules.keys()].filter((name) => !name.startsWith('.')).slice(0, 1);
   for (const target of wanted) {
     for (const recipe of rules.get(target) ?? []) {
-      const reason = checkShell(recipe.replace(/^[@+-]/, ''), { ...ctx }, depth + 1);
+      const reason = checkShell(recipe.replace(/^[@+-]/, ''), copyCtx(ctx), depth + 1);
       if (reason) return reason;
     }
   }
@@ -1691,6 +1802,7 @@ function checkCode(code, ctx, depth, disk = false) {
   return checkGraphql(code);
 }
 
+const SECRET_READERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'nl', 'od', 'xxd', 'base64', 'sed', 'awk', 'grep', 'egrep', 'fgrep', 'rg', 'ag']);
 const XARGS_GUARDED = new Set(['gh', 'firebase', 'firebase-tools', 'gcloud', 'curl', 'wget', 'http', 'https', 'xh']);
 
 function xargsGuarded(words) {
@@ -1809,25 +1921,33 @@ function checkCommand(raw, cmd, ctx, depth) {
   }
   if (name === 'eval' || name === 'watch') return checkLaunchedScript(args.join(' '), ctx, depth, true);
   if (name === 'source' || name === '.') {
-    let target = args.find((a) => !a.startsWith('-')) ?? '';
-    const assigned = resolveAssigned(target, ctx);
-    if (assigned) target = assigned;
-    if (/[$`]/.test(target) || target.startsWith('$(')) {
-      const launched = checkLaunchedScript(target, ctx, depth, true);
-      if (launched) return launched;
-    }
-    const written = ctx.written?.get(target) ?? ctx.written?.get(target.split('/').pop());
-    if (written?.opaque) return uninspectableCommand(ctx);
-    if (written?.text) return checkShell(written.text, { ...ctx }, depth + 1);
+    const target = args.find((a) => !a.startsWith('-')) ?? '';
     if (target) {
-      const launched = checkScriptFile(target, ctx, depth);
+      const inspectText = (text) => {
+        ctx.vars ??= {};
+        return checkShell(text, { ...ctx }, depth + 1);
+      };
+      const launched = checkScriptOperand(target, ctx, cmd, (file) => checkScriptFile(file, ctx, depth, true), inspectText);
       if (launched) return launched;
     }
     return checkSecretArgs(name, args.slice(0, 1));
   }
   if (SHELLS.has(name)) {
+    const inspectText = (text) => checkShell(text, copyCtx(ctx), depth + 1);
+    const inspectFile = (file) => checkScriptFile(file, ctx, depth);
+    for (const file of shellStartupFiles(args)) {
+      const started = checkScriptOperand(file, ctx, cmd, inspectFile, inspectText);
+      if (started) return started;
+    }
+    const bashEnv = name === 'bash' ? startupAssignment(raw, ctx, 'BASH_ENV') : '';
+    const shEnv = name === 'sh' ? startupAssignment(raw, ctx, 'ENV') : '';
+    for (const file of [bashEnv, shEnv]) {
+      if (!file) continue;
+      const started = checkScriptOperand(file, ctx, cmd, inspectFile, inspectText);
+      if (started) return started;
+    }
     const flag = args.findIndex((a) => /^-[a-z]*c$/.test(a) || a === '--command');
-    if (flag >= 0) return checkLaunchedScript(args[flag + 1] ?? '', ctx, depth, false);
+    if (flag >= 0) return checkLaunchedScript(args[flag + 1] ?? '', copyCtx(ctx), depth, false);
     for (const body of cmd.bodies) {
       const reason = checkShell(body, { ...ctx }, depth + 1);
       if (reason) return reason;
@@ -1835,15 +1955,17 @@ function checkCommand(raw, cmd, ctx, depth) {
     if (cmd.piped) {
       const got = producerOutput(cmd.piped, cmd, ctx);
       if (!('text' in got)) return uninspectableCommand(ctx);
-      const piped = checkShell(got.text, { ...ctx }, depth + 1);
+      const piped = checkShell(got.text, copyCtx(ctx), depth + 1);
       if (piped) return piped;
     }
     const script = shellScript(args);
-    const written = script && (ctx.written?.get(script) ?? ctx.written?.get(script.split('/').pop()));
-    if (written?.opaque) return uninspectableCommand(ctx);
-    if (written?.text) return checkShell(written.text, { ...ctx }, depth + 1);
-    if (script) return checkScriptFile(script, ctx, depth);
+    if (script) return checkScriptOperand(script, ctx, cmd, inspectFile, inspectText);
+    if (cmd.inputs.length) return checkStdinScript(cmd, ctx, inspectText);
     return null;
+  }
+  if (name === 'bun') {
+    const packaged = checkPackageRun('bun', args, ctx, depth);
+    if (packaged) return packaged;
   }
   if (INTERPRETERS.test(name)) {
     const firebaseBin = args.findIndex((a) => /(^|\/)firebase(?:\.js)?$/.test(a) || a.includes('firebase-tools'));
@@ -1866,7 +1988,8 @@ function checkCommand(raw, cmd, ctx, depth) {
       return disk ? inspectSource(disk, true) : null;
     };
     const launched = interpreterLaunch(name, args);
-    if (launched.stdinProgram) {
+    const scriptOperand = resolveScriptOperand(launched.script, ctx);
+    if (launched.stdinProgram || STDIN_SCRIPT.test(scriptOperand)) {
       if (cmd.piped) {
         const got = producerOutput(cmd.piped, cmd, ctx);
         if (!('text' in got)) return uninspectableCommand(ctx);
@@ -1877,9 +2000,16 @@ function checkCommand(raw, cmd, ctx, depth) {
         const redirected = inspectWritten(file);
         if (redirected) return redirected;
       }
+      for (const body of cmd.bodies) {
+        const redirected = checkCode(body, ctx, depth) || checkExecuted(body, ctx, depth, name);
+        if (redirected) return redirected;
+      }
+      if (STDIN_SCRIPT.test(scriptOperand) && !cmd.piped && !cmd.inputs.length && !cmd.bodies.length) return uninspectableCommand(ctx);
     }
-    const scriptWritten = inspectWritten(launched.script);
-    if (scriptWritten) return scriptWritten;
+    if (scriptOperand && !STDIN_SCRIPT.test(scriptOperand)) {
+      const scriptWritten = checkScriptOperand(launched.script, ctx, cmd, (file) => inspectWritten(file), (text) => inspectSource(text));
+      if (scriptWritten) return scriptWritten;
+    }
     if (args.includes('--test')) {
       for (const arg of args) {
         if (!arg || arg.startsWith('-') || arg === launched.script) continue;
@@ -1908,12 +2038,14 @@ function checkCommand(raw, cmd, ctx, depth) {
     const exec = args.findIndex((a) => ['-exec', '-execdir', '-ok', '-x', '--exec'].includes(a));
     if (secret && exec >= 0) {
       const reader = commandName(args[exec + 1] ?? '');
-      if (['cat', 'head', 'tail', 'less', 'more', 'nl', 'od', 'xxd', 'base64', 'sed', 'awk'].includes(reader)) return REASONS.secret;
+      if (SECRET_READERS.has(reader)) return REASONS.secret;
     }
     if (secret && ctx.line) {
-      const index = ctx.line.indexOf(ctx.current);
-      const nextName = commandName(unwrap(ctx.line[index + 1]?.words ?? [])[0] ?? '');
-      if (nextName === 'xargs' || nextName === 'cat') return REASONS.secret;
+      const piped = ctx.line.find((item) => item.piped === ctx.current);
+      const nextWords = unwrap(piped?.words ?? []);
+      const nextName = commandName(nextWords[0] ?? '');
+      const launched = nextName === 'xargs' ? commandName(commandAfterXargs(nextWords)[0] ?? '') : nextName;
+      if (nextName === 'xargs' || SECRET_READERS.has(launched)) return REASONS.secret;
     }
     return exec >= 0 ? checkCommand(args.slice(exec + 1), cmd, { ...ctx }, depth + 1) : null;
   }
@@ -1938,8 +2070,10 @@ function checkCommand(raw, cmd, ctx, depth) {
   if (ctx.aliases?.[name]) return checkShell([ctx.aliases[name], ...args].join(' '), { ...ctx }, depth + 1);
   if (['export', 'declare', 'typeset', 'set', 'unset', 'local', 'readonly'].includes(name)) return null;
 
-  if (raw[0]?.includes('/') || raw[0]?.startsWith('.')) {
-    const launched = checkScriptFile(raw[0], ctx, depth);
+  const launchedWord = words[0] ?? '';
+  const resolvedCommand = resolveScriptOperand(launchedWord, ctx);
+  if (launchedWord.includes('/') || launchedWord.startsWith('.') || resolvedCommand.includes('/') || resolvedCommand.startsWith('.')) {
+    const launched = checkScriptOperand(launchedWord, ctx, cmd, (file) => checkScriptFile(file, ctx, depth), (text) => checkShell(text, copyCtx(ctx), depth + 1));
     if (launched) return launched;
   }
 
@@ -2008,7 +2142,7 @@ export function checkShell(text, ctx = {}, depth = 0) {
   ctx.written ??= new Map();
   try {
     for (const inner of nested) {
-      const reason = checkShell(inner, { ...ctx }, depth + 1);
+      const reason = checkShell(inner, copyCtx(ctx), depth + 1);
       if (reason) return reason;
     }
     for (const cmd of commands) {

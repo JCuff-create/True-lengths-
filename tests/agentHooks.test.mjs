@@ -1045,6 +1045,76 @@ test('script directory, option values, and disk launches stay inspectable', () =
   assert.equal(checkShell('gh issue edit 7 --add-label documentation', feature), null);
 });
 
+test('package launchers, hook paths, and child assignments stay inspectable', () => {
+  const caller = mkdtempSync(join(scratch, 'follow-'));
+  writeFileSync(join(caller, 'package.json'), JSON.stringify({ scripts: { ship: PUSH_MAIN, ok: 'node --version' } }));
+  writeFileSync(join(caller, 'Makefile'), `.PHONY: ship\nship:\n\t${PUSH_MAIN}\nok:\n\techo ok\n`);
+  writeFileSync(join(caller, 'safe.sh'), 'echo safe\n');
+  writeFileSync(join(caller, 'danger.sh'), `${PUSH_MAIN}\n`);
+  writeFileSync(join(caller, 'child.sh'), 'PAYLOAD=safe.sh\n');
+  writeFileSync(join(caller, 'assign.sh'), 'PAYLOAD=danger.sh\n');
+  const feature = { cwd: caller, resolve: () => ({ branch: 'agent/issue-7-demo', upstream: '' }) };
+  assert.equal(checkShell('bun run ship', feature), REASONS.pushMain);
+  assert.equal(checkShell('bun ship', feature), REASONS.pushMain);
+  assert.equal(checkShell('bun run ok', feature), null);
+  assert.equal(checkShell('curl -X POST --url "https://$HOST/repos/synthetic/repo/pulls/1/merge"', feature), REASONS.unresolved);
+  assert.equal(checkShell('curl -X POST --url="https://$HOST/repos/synthetic/repo/pulls/1/merge"', feature), REASONS.unresolved);
+  assert.equal(checkShell('curl -X POST --url https://example.com/hook', feature), null);
+  assert.equal(checkShell('make', feature), REASONS.pushMain);
+  assert.equal(checkShell('make ok', feature), null);
+  assert.equal(checkShell('PAYLOAD=danger.sh\nbash -c "PAYLOAD=safe.sh"\n. "$PAYLOAD"', feature), REASONS.pushMain);
+  assert.equal(checkShell('PAYLOAD=danger.sh\nbash child.sh\n. "$PAYLOAD"', feature), REASONS.pushMain);
+  assert.equal(checkShell('. assign.sh\n. "$PAYLOAD"', { cwd: caller, resolve: feature.resolve }), REASONS.pushMain);
+  assert.equal(checkShell('PAYLOAD=safe.sh\n. "$PAYLOAD"', { cwd: caller, resolve: feature.resolve }), null);
+  assert.equal(checkShell('find . -name .env -exec grep . {} \\;', feature), REASONS.secret);
+  assert.equal(checkShell('find . -name .env | xargs grep .', feature), REASONS.secret);
+
+  const repo = mkdtempSync(join(scratch, 'hooks-'));
+  spawnSync('git', ['init', '-b', 'agent/demo'], { cwd: repo });
+  spawnSync('git', ['-c', 'user.email=dev@example.com', '-c', 'user.name=dev', 'commit', '--allow-empty', '-m', 'init'], { cwd: repo });
+  mkdirSync(join(repo, '.git', 'hooks'), { recursive: true });
+  writeFileSync(join(repo, '.git', 'hooks', 'pre-commit'), `#!/bin/sh\n${PUSH_MAIN}\n`);
+  chmodSync(join(repo, '.git', 'hooks', 'pre-commit'), 0o755);
+  const linked = join(scratch, 'linked-hooks');
+  const added = spawnSync('git', ['worktree', 'add', linked, '-b', 'agent/linked'], { cwd: repo, encoding: 'utf8' });
+  assert.equal(added.status, 0, added.stderr);
+  assert.equal(checkShell('git commit --allow-empty -m hook', { cwd: linked, resolve: () => ({ branch: 'agent/linked', upstream: '' }) }), REASONS.pushMain);
+});
+
+test('variable scripts, stdin programs, and startup files stay inspectable', () => {
+  const caller = mkdtempSync(join(scratch, 'launch-'));
+  writeFileSync(join(caller, 'safe.sh'), 'echo safe\n');
+  writeFileSync(join(caller, 'danger.sh'), `${PUSH_MAIN}\n`);
+  writeFileSync(join(caller, 'safe.py'), 'print("ok")\n');
+  writeFileSync(join(caller, 'danger.py'), `import os\n${pyPush}\n`);
+  const feature = { cwd: caller, resolve: () => ({ branch: 'agent/issue-7-demo', upstream: '' }) };
+  assert.equal(checkShell('bash danger.sh', feature), REASONS.pushMain);
+  assert.equal(checkShell('s=danger.sh; bash $s', feature), REASONS.pushMain);
+  assert.equal(checkShell('s=danger.sh; bash "$s"', feature), REASONS.pushMain);
+  assert.equal(checkShell('s=danger.sh; command bash $s', feature), REASONS.pushMain);
+  assert.equal(checkShell('bash $s', { cwd: caller, resolve: feature.resolve }), REASONS.unresolved);
+  assert.equal(checkShell('s=danger.py; python3 $s', feature), REASONS.pushMain);
+  assert.equal(checkShell('python3 $s', { cwd: caller, resolve: feature.resolve }), REASONS.unresolved);
+  assert.equal(checkShell(`bash <(printf '%s\\n' '${PUSH_MAIN}')`, feature), REASONS.pushMain);
+  assert.equal(checkShell('bash <(echo safe)', feature), null);
+  assert.equal(checkShell(`source /dev/stdin <<EOF\n${PUSH_MAIN}\nEOF`, feature), REASONS.pushMain);
+  assert.equal(checkShell('source /dev/stdin < danger.sh', feature), REASONS.pushMain);
+  assert.equal(checkShell('source /dev/stdin', feature), REASONS.unresolved);
+  assert.equal(checkShell('bash < danger.sh', feature), REASONS.pushMain);
+  assert.equal(checkShell(`python3 /dev/stdin <<'PY'\nimport os\n${pyPush}\nPY`, feature), REASONS.pushMain);
+  assert.equal(checkShell('bash --init-file danger.sh -c :', feature), REASONS.pushMain);
+  assert.equal(checkShell('bash --rcfile=danger.sh -c :', feature), REASONS.pushMain);
+  assert.equal(checkShell('BASH_ENV=danger.sh bash -lc :', feature), REASONS.pushMain);
+  assert.equal(checkShell(`BASH_ENV=<(printf '%s\\n' '${PUSH_MAIN}') bash -c :`, feature), REASONS.pushMain);
+  assert.equal(checkShell('s=./danger.sh; $s', feature), REASONS.pushMain);
+  assert.equal(checkShell('s=danger.sh; ./$s', feature), REASONS.pushMain);
+  assert.equal(checkShell('s=safe.sh; bash $s', feature), null);
+  assert.equal(checkShell('s=safe.py; python3 $s', feature), null);
+  assert.equal(checkShell('bash safe.sh', feature), null);
+  assert.equal(checkShell('bash --init-file safe.sh -c :', feature), null);
+  assert.equal(checkShell("python3 - <<'PY'\nprint(1)\nPY", feature), null);
+});
+
 test('concurrent subagent starts cannot exceed the cap', async () => {
   const { maxSubagentsPerSession: cap } = JSON.parse(read('.cursor/workflow/limits.json'));
   const dir = mkdtempSync(join(scratch, 'caps-'));
