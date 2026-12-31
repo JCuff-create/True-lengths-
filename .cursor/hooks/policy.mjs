@@ -601,13 +601,66 @@ function gitConfigOverride(words) {
     m = /^GIT_CONFIG_VALUE_(\d+)=([\s\S]*)$/.exec(word);
     if (m) { keys[m[1]] ??= {}; keys[m[1]].value = m[2]; continue; }
     m = /^GIT_CONFIG_PARAMETERS=([\s\S]*)$/.exec(word);
-    if (m && /(?:^|[\s'])(?:alias\.|push\.default|remote\.[^\s']*\.(?:push|mirror)|core\.(?:sshCommand|hooksPath|pager|editor))/i.test(m[1])) return REASONS.gitOverride;
+    if (m && /(?:^|[\s'])(?:alias\.|push\.default|remote\.[^\s']*\.(?:push|mirror)|core\.(?:sshCommand|hooksPath|pager|editor)|sequence\.editor|diff\.external)/i.test(m[1])) return REASONS.gitOverride;
   }
   for (const { key } of Object.values(keys)) {
-    if (/^(?:alias\.|push\.default$|remote\..*\.(?:push|mirror)$|core\.(?:sshCommand|hooksPath|pager|editor)$)/i.test(key || '')) return REASONS.gitOverride;
+    if (/^(?:alias\.|push\.default$|remote\..*\.(?:push|mirror)$|core\.(?:sshCommand|hooksPath|pager|editor)$|sequence\.editor$|diff\.external$)/i.test(key || '')) return REASONS.gitOverride;
   }
-  if (words.some((word) => /^(?:GIT_SSH_COMMAND|GIT_SSH)=/.test(word))) return REASONS.gitOverride;
+  if (words.some((word) => /^(?:GIT_SSH_COMMAND|GIT_SSH|GIT_PAGER|GIT_EDITOR|GIT_SEQUENCE_EDITOR|GIT_EXTERNAL_DIFF)=/.test(word))) return REASONS.gitOverride;
   return null;
+}
+
+const GIT_HELPER_ENV = /^(GIT_SSH_COMMAND|GIT_SSH|GIT_PAGER|GIT_EDITOR|GIT_SEQUENCE_EDITOR|GIT_EXTERNAL_DIFF|PAGER|EDITOR|VISUAL)=([\s\S]*)$/;
+const SAFE_GIT_HELPER = /^(?:cat|less|more|most|pg|vi|vim|nvim|nano|emacs|ed|true|false|:)$/;
+
+function unsafePagerOrEditor(value) {
+  if (!value) return false;
+  if (/[$`]/.test(value) || /[;&|<>]/.test(value)) return true;
+  const bin = commandName(value.trim().split(/\s+/)[0] ?? '');
+  return !SAFE_GIT_HELPER.test(bin);
+}
+
+function noteGitHelpers(words, ctx) {
+  const name = commandName(words[0] ?? '');
+  if (name === 'unset') {
+    for (const word of words.slice(1)) if (ctx.gitHelpers) delete ctx.gitHelpers[word];
+    return;
+  }
+  const assigns = ['export', 'declare', 'typeset', 'readonly', 'local'].includes(name)
+    ? words.slice(1)
+    : words.every((word) => /^[A-Za-z_]\w*=/.test(word)) ? words : [];
+  for (const word of assigns) {
+    const match = GIT_HELPER_ENV.exec(word);
+    if (!match) continue;
+    ctx.gitHelpers ??= {};
+    ctx.gitHelpers[match[1]] = match[2];
+  }
+}
+
+function gitHelperLaunch(raw, ctx) {
+  const helpers = { ...(ctx.gitHelpers ?? {}) };
+  for (const word of raw) {
+    const match = GIT_HELPER_ENV.exec(word);
+    if (match) helpers[match[1]] = match[2];
+  }
+  for (const key of ['GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_PAGER', 'GIT_EDITOR', 'GIT_SEQUENCE_EDITOR', 'GIT_EXTERNAL_DIFF']) {
+    if (Object.hasOwn(helpers, key)) return REASONS.gitOverride;
+  }
+  for (const key of ['PAGER', 'EDITOR', 'VISUAL']) {
+    if (Object.hasOwn(helpers, key) && unsafePagerOrEditor(helpers[key])) return REASONS.gitOverride;
+  }
+  return null;
+}
+
+function commandAfterXargs(raw) {
+  const start = raw.findIndex((word) => commandName(word) === 'xargs');
+  if (start < 0) return raw;
+  let i = start + 1;
+  while (raw[i]?.startsWith('-') && raw[i] !== '-') {
+    const opt = raw[i];
+    i += WRAPPERS.xargs.includes(opt) ? 2 : 1;
+  }
+  return raw.slice(i);
 }
 
 function sedScripts(args) {
@@ -719,9 +772,9 @@ function checkGit(args, ctx) {
     const opt = args[i];
     const value = args[i + 1] ?? '';
     if (opt === '-C') local.cwd = resolvePath(ctx.cwd, value);
-    if (opt === '-c' && /^(alias\.|remote\..*\.(push|mirror)=|push\.default=matching|core\.(sshCommand|hooksPath|pager|editor)=)/i.test(value)) return REASONS.gitOverride;
+    if (opt === '-c' && /^(alias\.|remote\..*\.(push|mirror)=|push\.default=matching|core\.(sshCommand|hooksPath|pager|editor)=|sequence\.editor=|diff\.external=)/i.test(value)) return REASONS.gitOverride;
     const envSpec = opt.startsWith('--config-env=') ? opt.slice(13) : opt === '--config-env' ? value : '';
-    if (/^(?:alias\.|remote\..*\.(?:push|mirror)=|push\.default=|core\.(?:sshCommand|hooksPath|pager|editor)=)/i.test(envSpec)) return REASONS.gitOverride;
+    if (/^(?:alias\.|remote\..*\.(?:push|mirror)=|push\.default=|core\.(?:sshCommand|hooksPath|pager|editor)=|sequence\.editor=|diff\.external=)/i.test(envSpec)) return REASONS.gitOverride;
     i += GIT_VALUE_OPTS.has(opt) ? 2 : 1;
   }
   const sub = args[i];
@@ -737,7 +790,7 @@ function checkGit(args, ctx) {
   if (sub === 'credential' && rest.includes('fill')) return REASONS.secret;
   if (sub.startsWith('credential-') && rest.includes('get')) return REASONS.secret;
   if (sub === 'config' && !rest.some((a) => /^(--get.*|get|--unset.*|unset|--list|-l|list)$/.test(a))) {
-    const key = rest.findIndex((a) => /^(alias\.|remote\..*\.(push|mirror)|core\.(sshCommand|hooksPath|pager|editor))$/i.test(a));
+    const key = rest.findIndex((a) => /^(alias\.|remote\..*\.(push|mirror)|core\.(sshCommand|hooksPath|pager|editor)|sequence\.editor|diff\.external)$/i.test(a));
     if (key >= 0 && rest.length > key + 1) return REASONS.gitOverride;
   }
   if (sub === 'branch' && rest.some((a) => a === '-M' || a === '-m' || a === '--move' || a.startsWith('-M') || a.startsWith('-m'))) {
@@ -1284,14 +1337,21 @@ function splitXargs(text, delim, lines = false) {
 }
 
 /** Builds the commands xargs would run, or leaves ordinary commands unchanged. */
-function applyXargs(opts, words, cmd, ctx) {
+function applyXargs(opts, words, cmd, ctx, raw = words) {
   const guarded = xargsGuarded(words);
   const input = xargsInput(opts, cmd, ctx);
-  if (!('text' in input)) return guarded ? { reason: REASONS.pushTarget } : {};
+  if (!('text' in input)) {
+    const token = Boolean(opts.replace) && raw.some((word) => word.includes(opts.replace));
+    const launched = commandName(commandAfterXargs(raw)[0] ?? '');
+    const safe = launched === 'echo' || launched === 'printf';
+    return guarded || (token && !safe) ? { reason: REASONS.pushTarget } : {};
+  }
   const items = splitXargs(input.text, opts.delim, Boolean(opts.replace));
   if (opts.replace) {
     if (!items.length) return {};
-    return { variants: items.map((item) => words.map((word) => word.split(opts.replace).join(item))) };
+    // Replace on the original command so npx -c and env -S still see the payload.
+    const template = commandAfterXargs(raw);
+    return { variants: items.map((item) => template.map((word) => word.split(opts.replace).join(item))) };
   }
   return { words: [...words, ...items] };
 }
@@ -1302,6 +1362,11 @@ function checkCommand(raw, cmd, ctx, depth) {
   for (const input of cmd.inputs) if (isSecretArg(input)) return REASONS.secret;
   const configReason = gitConfigOverride(raw);
   if (configReason) return configReason;
+  const launched = commandName(unwrap(raw)[0] ?? '');
+  if (launched === 'git' || launched.startsWith('git-')) {
+    const helperReason = gitHelperLaunch(raw, ctx);
+    if (helperReason) return helperReason;
+  }
   const found = { calls: [], alternates: [] };
   const words = unwrap(raw, found);
   if (found.tooDeep) return 'Command nesting is too deep to inspect.';
@@ -1315,8 +1380,8 @@ function checkCommand(raw, cmd, ctx, depth) {
     if (reason) return reason;
   }
   if (found.xargs) {
-    const applied = applyXargs(found.xargs, words, cmd, ctx);
-    if (applied.reason) return applied.reason;
+    const applied = applyXargs(found.xargs, words, cmd, ctx, raw);
+      if (applied.reason) return applied.reason;
     if (applied.variants) {
       for (const variant of applied.variants) {
         const reason = checkCommand(variant, { ...cmd, piped: null, stdin: [] }, ctx, depth + 1);
@@ -1461,6 +1526,7 @@ export function checkShell(text, ctx = {}, depth = 0) {
       ctx.current = cmd;
       const reason = checkCommand(cmd.words, cmd, ctx, depth);
       if (reason) return reason;
+      noteGitHelpers(cmd.words, ctx);
       const [bin = '', ...args] = unwrap(cmd.words);
       const producer = commandName(bin);
       const remember = (key, record, append) => {

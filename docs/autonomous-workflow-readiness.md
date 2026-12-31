@@ -128,6 +128,8 @@ Bugbot and the security reviewer reported eight findings on `3f3f833`. Each one 
 | `echo ... | bash` skipped the piped script. | Medium | Piped shell stdin is checked as a script. |
 | `git branch -M main` then `git push origin HEAD` used the old branch name. | Medium | A branch rename updates the branch used for the following push check. |
 | `node .../firebase.js deploy` skipped the deploy check. | Medium | A Firebase CLI script path is checked like `firebase`. |
+| `xargs -I` left an `npx -c` or `env -S` placeholder unchecked. | High | The replacement is applied to the original command, so the substituted launcher payload is inspected. |
+| `GIT_PAGER`, `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `GIT_EXTERNAL_DIFF`, and Git `sequence.editor` or `diff.external` could launch a helper. | High | Those overrides are denied. A `PAGER`, `EDITOR`, or `VISUAL` value is denied unless it is a plain pager or editor. |
 
 ## Remaining blockers
 

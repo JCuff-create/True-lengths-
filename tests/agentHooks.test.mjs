@@ -704,6 +704,39 @@ test('review false positives stay allowed and same-line launches are checked', (
   assert.equal(shell('curl -K /tmp/missing-curl.conf'), REASONS.graphqlBody);
 });
 
+test('xargs placeholders and Git helper launchers cannot hide a protected write', () => {
+  expectDenied([
+    "printf 'git push origin main\\n' | xargs -I{} npx -c {}",
+    "printf 'git push origin main\\n' | xargs -I{} npm exec --call {}",
+    "printf 'git push origin main\\n' | xargs -I{} bunx -c {}",
+    "printf 'git push origin main\\n' | xargs -I{} env -S {}",
+    "printf 'git push origin main\\n' | xargs -I{} env -S '{}'",
+  ], REASONS.pushMain);
+  assert.equal(shell('find . | xargs -I{} npx -c {}'), REASONS.pushTarget);
+  expectDenied([
+    'GIT_PAGER=./helper git log -1',
+    'GIT_EDITOR=./helper git commit --allow-empty',
+    'GIT_SEQUENCE_EDITOR=./helper git rebase -i HEAD',
+    'GIT_EXTERNAL_DIFF=./helper git diff',
+    'export GIT_PAGER=./helper; git log -1',
+    'env GIT_SEQUENCE_EDITOR=./helper git rebase -i HEAD',
+    'PAGER=./helper git -p log -1',
+    'git -c sequence.editor=./helper rebase -i HEAD',
+    'git -c diff.external=./helper diff',
+    'git config sequence.editor ./helper',
+    'git config diff.external ./helper',
+  ], REASONS.gitOverride);
+  expectAllowed([
+    'git log -1',
+    'git --no-pager log -1',
+    'PAGER=less git -p log -1',
+    'EDITOR=vim git commit --allow-empty',
+    "printf 'feature\\n' | xargs -I{} npx -c {}",
+    "printf 'git status\\n' | xargs -I{} env -S {}",
+    'find . | xargs -I{} echo {}',
+  ]);
+});
+
 test('concurrent subagent starts cannot exceed the cap', async () => {
   const { maxSubagentsPerSession: cap } = JSON.parse(read('.cursor/workflow/limits.json'));
   const dir = mkdtempSync(join(scratch, 'caps-'));
