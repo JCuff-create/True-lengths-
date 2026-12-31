@@ -636,3 +636,25 @@ test('simulated lifecycle: concurrent claims, failed QA, reassignment, review', 
   for (const e of state.events) assert.equal(e.labels.filter((l) => l.startsWith('agent:')).length, 1);
   assert.equal(state.pulls[8].draft, true);
 });
+
+test('workflow notes refuse credential files and environment dumps', async (t) => {
+  const c = cli(t);
+  c.edit((s) => addIssue(s, 7, ['approved']));
+  const assigned = await c.wf('assign', 7, 'lead', '--files', 'README.md');
+  assert.equal(assigned.code, 0, assigned.err);
+  const claimed = await c.wf('claim', 7, 'dev-a');
+  assert.equal(claimed.code, 0, claimed.err);
+  const npmrc = join(c.note, '..', '.npmrc');
+  writeFileSync(npmrc, '//registry.npmjs.org/:_authToken=synthetic-token\n');
+  const refusedNpm = await c.wf('escalate', 7, 'dev-a', '--note-file', npmrc);
+  assert.equal(refusedNpm.code, 1);
+  assert.match(refusedNpm.err, /SECRET_NOTE/);
+  const environ = join(c.note, '..', 'environ');
+  writeFileSync(environ, 'PATH=/bin\0GH_TOKEN=synthetic-token\0');
+  const refusedEnv = await c.wf('escalate', 7, 'dev-a', '--note-file', environ);
+  assert.equal(refusedEnv.code, 1);
+  assert.match(refusedEnv.err, /SECRET_NOTE/);
+  const ordinary = await c.wf('escalate', 7, 'dev-a', '--note-file', c.note);
+  assert.equal(ordinary.code, 0, ordinary.err);
+  assert.equal(c.read().issues[7].comments?.some?.((comment) => /synthetic-token/.test(comment.body ?? comment)) ?? false, false);
+});

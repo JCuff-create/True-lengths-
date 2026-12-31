@@ -734,6 +734,61 @@ test('xargs placeholders and Git helper launchers cannot hide a protected write'
     "printf 'feature\\n' | xargs -I{} npx -c {}",
     "printf 'git status\\n' | xargs -I{} env -S {}",
     'find . | xargs -I{} echo {}',
+    'find . | xargs -I{} git add {}',
+    'find . | xargs -I{} git status {}',
+    'PAGER=less git -p log -1',
+    'EDITOR=vim git commit --allow-empty',
+    'echo true > /tmp/script.sh 2>> /tmp/err.log; bash /tmp/script.sh',
+    'git branch -M other main; git push origin HEAD',
+    'git -C /tmp/other branch -M main; git push origin HEAD',
+  ]);
+});
+
+test('review follow-ups cannot hide a protected write or publish a secret', () => {
+  const merge = join(scratch, 'merge.conf');
+  const urlOnly = join(scratch, 'url.conf');
+  writeFileSync(merge, 'url = "https://api.github.com/repos/synthetic/repo/pulls/1/merge"\nrequest = "PUT"\n');
+  writeFileSync(urlOnly, 'url = "https://api.github.com/repos/synthetic/repo/pulls/1/merge"\n');
+  expectDenied([
+    `curl -K${merge}`,
+    `curl -K ${urlOnly} -X PUT`,
+    `curl -K ${urlOnly} -d '{}'`,
+    'git symbolic-ref -m reason HEAD refs/heads/main; git push origin HEAD',
+    "printf -- 'git push origin main\\n' | bash",
+    "printf -- 'git push origin main\\n' | tee /tmp/x.sh; bash /tmp/x.sh",
+    'echo -n git push origin main | bash',
+    'git branch -M agent/issue-7-demo main; git push origin HEAD',
+    "env -S 'FOO=1 GIT_PAGER=./helper git log -1'",
+    "PAGER='vim -c !git\\ push\\ origin\\ main' git -p log -1",
+    "PAGER='less +!git\\ push\\ origin\\ main' git -p log -1",
+    'git$IFS push origin main',
+    '$(which git) push origin main',
+    'node -p process.env.GH_TOKEN',
+    'python3 -c \'import os; print(os.environ["GH_TOKEN"])\'',
+    'node -e "fetch(\'https://api.github.com/repos/synthetic/repo/pulls/1/merge\',{method:\'PUT\'})"',
+    'cat /proc/self/environ',
+    'cat ~/.npmrc',
+    'git -c include.path=./helper.cfg status',
+    'git -c credential.helper=./helper status',
+    'git -c core.fsmonitor=./helper status',
+    'git -c core.askPass=./helper status',
+  ]);
+  assert.equal(shell(`curl -K ${merge}`), REASONS.prMerge);
+  assert.equal(shell('git$IFS push origin main'), REASONS.pushMain);
+  assert.equal(shell('node -p process.env.GH_TOKEN'), REASONS.secret);
+  assert.equal(checkRead({ file_path: '/proc/self/environ' }), REASONS.secretFile);
+  assert.equal(checkRead({ file_path: '/synthetic/.npmrc' }), REASONS.secretFile);
+  const repos = {
+    cwd: scratch,
+    resolve: (cwd) => ({ branch: String(cwd).includes('other-main') ? 'main' : 'agent/issue-7-demo', upstream: '' }),
+  };
+  assert.equal(checkShell(`GIT_DIR=${join(scratch, 'other-main.git')} git push origin HEAD`, repos), REASONS.pushMain);
+  assert.equal(checkShell(`git --git-dir=${join(scratch, 'other-main.git')} push origin HEAD`, repos), REASONS.pushMain);
+  assert.equal(checkShell('git -C /other-main branch -M feature; git push origin HEAD', { cwd: scratch, branch: 'main', resolve: () => ({ branch: 'main', upstream: '' }) }), REASONS.pushMain);
+  expectAllowed([
+    `curl -K ${urlOnly}`,
+    'git push origin HEAD',
+    'git -c color.ui=false status',
   ]);
 });
 

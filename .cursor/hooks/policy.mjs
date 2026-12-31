@@ -51,6 +51,7 @@ export function isSecretPath(filePath) {
   if (/^\.(netrc|git-credentials|pgpass)$/.test(base)) return true;
   if (/(^|\/)\.aws\/credentials$|(^|\/)gh\/hosts\.yml$|(^|\/)\.config\/gcloud(\/|$)|(^|\/)\.ssh\/id_[a-z0-9]+$/i.test(normalized)) return true;
   if (/(^|\/)\.config\/configstore\/firebase-tools\.json$/i.test(normalized)) return true;
+  if (base === '.npmrc' || /(^|\/)proc\/(?:self|\d+)\/environ$/i.test(normalized)) return true;
 
   if (EXAMPLE.test(base)) return false;
   if (/credentials?([._-][^/]*)?\.json$/.test(base) || base === 'credentials') return true;
@@ -110,7 +111,7 @@ function ansiString(text, start) {
 function parse(text) {
   const commands = [];
   const nested = [];
-  const fresh = () => ({ words: [], inputs: [], bodies: [], outputs: [], stdin: [], piped: null, append: false });
+  const fresh = () => ({ words: [], inputs: [], bodies: [], outputs: [], outputAppend: [], stdin: [], piped: null, append: false });
   let cmd = fresh();
   let word = null;
   let quoted = false;
@@ -127,7 +128,7 @@ function parse(text) {
       heredocs.push({ tag: word, cmd, slot });
     }
     else if (redirect === 'herestring') { cmd.bodies.push(word); cmd.stdin.push({ text: word, expand: true }); }
-    else if (redirect === 'out') cmd.outputs.push(word);
+    else if (redirect === 'out') { cmd.outputs.push(word); cmd.outputAppend.push(cmd.append); cmd.append = false; }
     else if (redirect !== 'dup') cmd.words.push(word);
     redirect = null;
     word = null;
@@ -254,6 +255,7 @@ function parse(text) {
       else {
         redirect = c === '<' ? 'in' : 'out';
         i += 1;
+        cmd.append = false;
         if (c === '>' && text[i] === '>') { cmd.append = true; i += 1; }
         while (text[i] === '>' || text[i] === '|') i += 1;
         if (text[i] === '&') { i += 1; redirect = /^(\d+|-)(\s|$|[;&|)])/.test(text.slice(i + 1, i + 12)) ? 'dup' : 'out'; }
@@ -601,10 +603,10 @@ function gitConfigOverride(words) {
     m = /^GIT_CONFIG_VALUE_(\d+)=([\s\S]*)$/.exec(word);
     if (m) { keys[m[1]] ??= {}; keys[m[1]].value = m[2]; continue; }
     m = /^GIT_CONFIG_PARAMETERS=([\s\S]*)$/.exec(word);
-    if (m && /(?:^|[\s'])(?:alias\.|push\.default|remote\.[^\s']*\.(?:push|mirror)|core\.(?:sshCommand|hooksPath|pager|editor)|sequence\.editor|diff\.external)/i.test(m[1])) return REASONS.gitOverride;
+      if (m && dangerousGitConfig(m[1])) return REASONS.gitOverride;
   }
   for (const { key } of Object.values(keys)) {
-    if (/^(?:alias\.|push\.default$|remote\..*\.(?:push|mirror)$|core\.(?:sshCommand|hooksPath|pager|editor)$|sequence\.editor$|diff\.external$)/i.test(key || '')) return REASONS.gitOverride;
+    if (dangerousGitKey(key || '')) return REASONS.gitOverride;
   }
   if (words.some((word) => /^(?:GIT_SSH_COMMAND|GIT_SSH|GIT_PAGER|GIT_EDITOR|GIT_SEQUENCE_EDITOR|GIT_EXTERNAL_DIFF)=/.test(word))) return REASONS.gitOverride;
   return null;
@@ -613,11 +615,22 @@ function gitConfigOverride(words) {
 const GIT_HELPER_ENV = /^(GIT_SSH_COMMAND|GIT_SSH|GIT_PAGER|GIT_EDITOR|GIT_SEQUENCE_EDITOR|GIT_EXTERNAL_DIFF|PAGER|EDITOR|VISUAL)=([\s\S]*)$/;
 const SAFE_GIT_HELPER = /^(?:cat|less|more|most|pg|vi|vim|nvim|nano|emacs|ed|true|false|:)$/;
 
+const GIT_HELPER_KEY = /^(?:alias\.|push\.default$|remote\..*\.(?:push|mirror)$|core\.(?:sshCommand|hooksPath|pager|editor|askPass|fsmonitor|gitProxy)$|sequence\.editor$|diff\.external$|include\.path$|includeIf\..*\.path$|credential\..*helper$|filter\..*\.(?:clean|smudge|process)$|difftool\..*\.cmd$|mergetool\..*\.cmd$|pager\..+)/i;
+
+function dangerousGitKey(key) {
+  return GIT_HELPER_KEY.test(String(key).trim());
+}
+
+function dangerousGitConfig(text) {
+  return /(?:^|[\s'])(?:alias\.|push\.default|remote\.[^\s']*\.(?:push|mirror)|core\.(?:sshCommand|hooksPath|pager|editor|askPass|fsmonitor|gitProxy)|sequence\.editor|diff\.external|include\.path|includeIf\.[^\s']*\.path|credential\.[^\s']*helper|filter\.[^\s']*\.(?:clean|smudge|process)|difftool\.[^\s']*\.cmd|mergetool\.[^\s']*\.cmd|pager\.)/i.test(text);
+}
+
 function unsafePagerOrEditor(value) {
   if (!value) return false;
   if (/[$`]/.test(value) || /[;&|<>]/.test(value)) return true;
-  const bin = commandName(value.trim().split(/\s+/)[0] ?? '');
-  return !SAFE_GIT_HELPER.test(bin);
+  const words = value.trim().split(/\s+/).filter(Boolean);
+  if (words.length !== 1) return true;
+  return !SAFE_GIT_HELPER.test(commandName(words[0]));
 }
 
 function noteGitHelpers(words, ctx) {
@@ -630,6 +643,8 @@ function noteGitHelpers(words, ctx) {
     ? words.slice(1)
     : words.every((word) => /^[A-Za-z_]\w*=/.test(word)) ? words : [];
   for (const word of assigns) {
+    const gitDir = /^GIT_DIR=([\s\S]*)$/.exec(word);
+    if (gitDir) ctx.gitDir = gitDir[1];
     const match = GIT_HELPER_ENV.exec(word);
     if (!match) continue;
     ctx.gitHelpers ??= {};
@@ -639,9 +654,13 @@ function noteGitHelpers(words, ctx) {
 
 function gitHelperLaunch(raw, ctx) {
   const helpers = { ...(ctx.gitHelpers ?? {}) };
-  for (const word of raw) {
+  for (const word of [...raw, ...unwrap(raw)]) {
     const match = GIT_HELPER_ENV.exec(word);
-    if (match) helpers[match[1]] = match[2];
+    if (match) { helpers[match[1]] = match[2]; continue; }
+    for (const piece of String(word).split(/\s+/)) {
+      const inner = GIT_HELPER_ENV.exec(piece);
+      if (inner) helpers[inner[1]] = inner[2];
+    }
   }
   for (const key of ['GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_PAGER', 'GIT_EDITOR', 'GIT_SEQUENCE_EDITOR', 'GIT_EXTERNAL_DIFF']) {
     if (Object.hasOwn(helpers, key)) return REASONS.gitOverride;
@@ -728,6 +747,7 @@ function checkPush(args, ctx) {
     } else positional.push(arg);
   }
 
+  if (ctx.cwdUnknown) return REASONS.pushMain;
   const current = () => (ctx.branch ? { branch: ctx.branch, upstream: '' } : ctx.resolve(ctx.cwd));
   const specs = positional.slice(1);
   if (!specs.length) {
@@ -772,10 +792,19 @@ function checkGit(args, ctx) {
     const opt = args[i];
     const value = args[i + 1] ?? '';
     if (opt === '-C') local.cwd = resolvePath(ctx.cwd, value);
-    if (opt === '-c' && /^(alias\.|remote\..*\.(push|mirror)=|push\.default=matching|core\.(sshCommand|hooksPath|pager|editor)=|sequence\.editor=|diff\.external=)/i.test(value)) return REASONS.gitOverride;
+    if (opt === '-c' && dangerousGitKey(value.split('=')[0])) return REASONS.gitOverride;
     const envSpec = opt.startsWith('--config-env=') ? opt.slice(13) : opt === '--config-env' ? value : '';
-    if (/^(?:alias\.|remote\..*\.(?:push|mirror)=|push\.default=|core\.(?:sshCommand|hooksPath|pager|editor)=|sequence\.editor=|diff\.external=)/i.test(envSpec)) return REASONS.gitOverride;
+    if (envSpec && dangerousGitKey(envSpec.split('=')[0])) return REASONS.gitOverride;
+    if (opt === '--git-dir' || opt.startsWith('--git-dir=')) {
+      const dir = opt.startsWith('--git-dir=') ? opt.slice(10) : value;
+      if (!dir || /[$`]/.test(dir)) local.branch = null, local.cwdUnknown = true;
+      else { local.cwd = resolvePath(ctx.cwd, dir); local.branch = null; }
+    }
     i += GIT_VALUE_OPTS.has(opt) ? 2 : 1;
+  }
+  if (ctx.gitDir) {
+    if (/[$`]/.test(ctx.gitDir)) { local.branch = null; local.cwdUnknown = true; }
+    else { local.cwd = resolvePath(ctx.cwd, ctx.gitDir); local.branch = null; }
   }
   const sub = args[i];
   const rest = args.slice(i + 1);
@@ -790,17 +819,26 @@ function checkGit(args, ctx) {
   if (sub === 'credential' && rest.includes('fill')) return REASONS.secret;
   if (sub.startsWith('credential-') && rest.includes('get')) return REASONS.secret;
   if (sub === 'config' && !rest.some((a) => /^(--get.*|get|--unset.*|unset|--list|-l|list)$/.test(a))) {
-    const key = rest.findIndex((a) => /^(alias\.|remote\..*\.(push|mirror)|core\.(sshCommand|hooksPath|pager|editor)|sequence\.editor|diff\.external)$/i.test(a));
+    const key = rest.findIndex((a) => dangerousGitKey(a));
     if (key >= 0 && rest.length > key + 1) return REASONS.gitOverride;
   }
-  if (sub === 'branch' && rest.some((a) => a === '-M' || a === '-m' || a === '--move' || a.startsWith('-M') || a.startsWith('-m'))) {
+  const sameCheckout = !local.cwdUnknown && resolvePath(ctx.cwd, '.') === resolvePath(local.cwd, '.');
+  if (sameCheckout && sub === 'branch' && rest.some((a) => a === '-M' || a === '-m' || a === '--move' || a.startsWith('-M') || a.startsWith('-m'))) {
     const names = rest.filter((a) => !a.startsWith('-'));
-    if (names.length) ctx.branch = names.at(-1);
+    const current = ctx.branch || ctx.resolve(ctx.cwd).branch;
+    if (names.length === 1) ctx.branch = names[0];
+    else if (names.length >= 2 && names[0] === current) ctx.branch = names[1];
   }
-  if (sub === 'symbolic-ref' && rest[0] === 'HEAD' && rest[1] && !rest[1].startsWith('-')) {
-    ctx.branch = rest[1].replace(/^refs\/heads\//, '');
+  if (sameCheckout && sub === 'symbolic-ref') {
+    const names = [];
+    for (let n = 0; n < rest.length; n += 1) {
+      if (rest[n] === '-m' || rest[n] === '--reason') { n += 1; continue; }
+      if (rest[n].startsWith('-')) continue;
+      names.push(rest[n]);
+    }
+    if (names[0] === 'HEAD' && names[1]) ctx.branch = names[1].replace(/^refs\/heads\//, '');
   }
-  if (sub === 'checkout' || sub === 'switch') {
+  if (sameCheckout && (sub === 'checkout' || sub === 'switch')) {
     const flag = rest.findIndex((a) => ['-b', '-B', '-c', '-C', '--create', '--orphan'].includes(a));
     const target = flag >= 0 ? rest[flag + 1] : rest.find((a) => !a.startsWith('-'));
     if (target && !rest.includes('--') && !rest.includes('--detach') && !rest.includes('-d')) ctx.branch = target;
@@ -925,11 +963,18 @@ function producerOutput(producer, cmd, ctx) {
     // Escapes, expansions, and format directives can assemble a name at run time.
     if (/[$`]/.test(text)) return { reason: uninspectable(ctx) };
     if (name === 'printf') {
-      const decoded = decodePrintf(args[0] ?? '', args.slice(1));
+      const formatArgs = args[0] === '--' ? args.slice(1) : args;
+      const decoded = decodePrintf(formatArgs[0] ?? '', formatArgs.slice(1));
       return decoded === null ? { reason: uninspectable(ctx) } : { text: decoded };
     }
-    if (/[\\]/.test(text)) return { reason: uninspectable(ctx) };
-    return { text: `${args.join(' ')}\n` };
+    const spoken = [];
+    for (const arg of args) {
+      if (!spoken.length && (arg === '--' || /^-[neE]+$/.test(arg))) continue;
+      spoken.push(arg);
+    }
+    const spokenText = spoken.join(' ');
+    if (/[\\]/.test(spokenText)) return { reason: uninspectable(ctx) };
+    return { text: `${spokenText}\n` };
   }
   return { reason: uninspectable(ctx) };
 }
@@ -1136,19 +1181,29 @@ function httpSources(name, args, cmd) {
 
 function checkHttp(name, args, cmd, ctx) {
   if (name === 'curl') {
-    const configAt = args.findIndex((a) => a === '-K' || a === '--config' || a.startsWith('--config='));
-    if (configAt >= 0) {
-      const file = args[configAt].startsWith('--config=') ? args[configAt].slice(9) : args[configAt + 1] ?? '';
+    const configs = [];
+    for (let n = 0; n < args.length; n += 1) {
+      const arg = args[n];
+      if (arg === '-K' || arg === '--config') configs.push(args[n + 1] ?? '');
+      else if (arg.startsWith('--config=')) configs.push(arg.slice(9));
+      else if (/^-K.+/.test(arg)) configs.push(arg.slice(2));
+    }
+    for (const file of configs) {
       const got = readBodyFile(file, cmd, ctx);
       if (!('text' in got)) return got.reason;
       const text = `${got.text}\n${args.join('\n')}`;
       if (/api\.github\.com|uploads\.github\.com/.test(text) || /github\.com/.test(got.text)) {
-        const method = /(?:^|\n)\s*(?:request|-X)\s*=?\s*"?(PUT|POST|PATCH|DELETE)/i.exec(got.text)?.[1] ?? '';
-        if (method) {
+        const configMethod = /(?:^|\n)\s*(?:request|-X)\s*=?\s*"?(PUT|POST|PATCH|DELETE)/i.exec(got.text)?.[1] ?? '';
+        const methodAt = args.findIndex((a) => a === '-X' || a === '--request' || a.startsWith('-X') || a.startsWith('--request='));
+        const argvMethod = methodAt < 0 ? '' : args[methodAt] === '-X' || args[methodAt] === '--request' ? args[methodAt + 1] ?? '' : args[methodAt].replace(/^(?:-X|--request=)/, '');
+        const argvWrite = /^(PUT|POST|PATCH|DELETE)$/i.test(argvMethod);
+        const hasBody = /(?:^|\n)\s*(?:data|data-raw|data-binary|form)\s*=/i.test(got.text)
+          || args.some((a) => /^(-d|-F|-T|--data.*|--json|--form.*|--upload-file)/.test(a) || /^-[dFT]./.test(a));
+        if (configMethod || argvWrite || hasBody) {
           for (const line of got.text.split('\n')) {
             const url = /https?:\/\/\S+/.exec(line)?.[0]?.replace(/["']$/, '');
             if (url) {
-              const reason = checkApiWrite(url, got.text);
+              const reason = checkApiWrite(url, `${got.text}\n${args.join('\n')}`);
               if (reason) return reason;
             }
           }
@@ -1284,6 +1339,13 @@ function checkCode(code, ctx, depth) {
     if (next === joined) break;
     joined = next;
   }
+  if (/\b(?:process\.env|os\.environ|ENV)\b/.test(joined)) {
+    for (const m of joined.matchAll(/\b(?:process\.env|os\.environ|ENV)(?:\.([A-Za-z_]\w*)|\[\s*['"]([A-Za-z_]\w*)['"]\s*\])/g)) {
+      if (SECRET_ENV.test(m[1] || m[2] || '')) return REASONS.secret;
+    }
+  }
+  if (/pulls\/[^/\s'"]+\/merge|\/merges\b|mergePullRequest|enablePullRequestAutoMerge/.test(joined)) return REASONS.prMerge;
+  if (/branches\/[^/\s'"]+\/protection|\/rulesets\b/.test(joined)) return REASONS.protection;
   for (const text of joined === code ? [code] : [code, joined]) {
     for (const m of text.matchAll(/(['"`])((?:\\.|(?!\1)[^\\\n])*)\1/g)) {
       const literal = m[2];
@@ -1343,8 +1405,8 @@ function applyXargs(opts, words, cmd, ctx, raw = words) {
   if (!('text' in input)) {
     const token = Boolean(opts.replace) && raw.some((word) => word.includes(opts.replace));
     const launched = commandName(commandAfterXargs(raw)[0] ?? '');
-    const safe = launched === 'echo' || launched === 'printf';
-    return guarded || (token && !safe) ? { reason: REASONS.pushTarget } : {};
+    const launcher = ['npx', 'npm', 'bunx', 'pnpx', 'env', 'bash', 'sh', 'zsh', 'dash', 'ksh', 'node', 'python', 'python3', 'perl', 'ruby'].includes(launched);
+    return guarded || (token && launcher) ? { reason: REASONS.pushTarget } : {};
   }
   const items = splitXargs(input.text, opts.delim, Boolean(opts.replace));
   if (opts.replace) {
@@ -1362,10 +1424,18 @@ function checkCommand(raw, cmd, ctx, depth) {
   for (const input of cmd.inputs) if (isSecretArg(input)) return REASONS.secret;
   const configReason = gitConfigOverride(raw);
   if (configReason) return configReason;
+  for (const word of raw) {
+    const gitDir = /^GIT_DIR=([\s\S]*)$/.exec(word);
+    if (gitDir) ctx = { ...ctx, gitDir: gitDir[1] };
+  }
   const launched = commandName(unwrap(raw)[0] ?? '');
   if (launched === 'git' || launched.startsWith('git-')) {
     const helperReason = gitHelperLaunch(raw, ctx);
     if (helperReason) return helperReason;
+  }
+  if (/[$`]/.test(raw[0] ?? '')) {
+    if (raw.slice(1).some((word) => word === 'merge' || word === 'deploy')) return raw.includes('deploy') ? REASONS.deploy : REASONS.prMerge;
+    if (raw.slice(1).some((word) => /^(?:push|send-pack)$/.test(word) || isProtected(word))) return REASONS.pushMain;
   }
   const found = { calls: [], alternates: [] };
   const words = unwrap(raw, found);
@@ -1447,7 +1517,7 @@ function checkCommand(raw, cmd, ctx, depth) {
       if (reason) return reason;
     }
     for (const code of [...args, ...cmd.bodies]) {
-      if (/[\s('"`]/.test(code)) {
+      if (/[\s('"`]/.test(code) || /process\.env|os\.environ|pulls\/.+\/merge|mergePullRequest/.test(code)) {
         const reason = checkCode(code, ctx, depth);
         if (reason) return reason;
       }
@@ -1511,7 +1581,7 @@ export function checkShell(text, ctx = {}, depth = 0) {
   if (depth > 8) return 'Command nesting is too deep to inspect.';
   ctx.cwd ||= process.cwd();
   ctx.resolve ||= resolveBranch;
-  const { commands, nested } = parse(String(text));
+  const { commands, nested } = parse(String(text).replace(/\$IFS\b/g, ' '));
   const saved = { line: ctx.line, outer: ctx.outer, current: ctx.current };
   if (ctx.line) ctx.outer = [...(ctx.outer ?? []), ...ctx.line.filter((c) => c !== ctx.current)];
   ctx.line = commands;
@@ -1548,10 +1618,11 @@ export function checkShell(text, ctx = {}, depth = 0) {
         }
         return { opaque: true };
       };
-      for (const out of cmd.outputs ?? []) {
+      for (const [n, out] of (cmd.outputs ?? []).entries()) {
         const record = recordFor();
-        remember(out, record, Boolean(cmd.append));
-        remember(out.split('/').pop(), record, Boolean(cmd.append));
+        const append = Boolean(cmd.outputAppend?.[n]);
+        remember(out, record, append);
+        remember(out.split('/').pop(), record, append);
       }
       if (producer === 'tee') {
         const record = recordFor();

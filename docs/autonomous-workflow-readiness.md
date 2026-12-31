@@ -130,6 +130,20 @@ Bugbot and the security reviewer reported eight findings on `3f3f833`. Each one 
 | `node .../firebase.js deploy` skipped the deploy check. | Medium | A Firebase CLI script path is checked like `firebase`. |
 | `xargs -I` left an `npx -c` or `env -S` placeholder unchecked. | High | The replacement is applied to the original command, so the substituted launcher payload is inspected. |
 | `GIT_PAGER`, `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `GIT_EXTERNAL_DIFF`, and Git `sequence.editor` or `diff.external` could launch a helper. | High | Those overrides are denied. A `PAGER`, `EDITOR`, or `VISUAL` value is denied unless it is a plain pager or editor. |
+| Curl config writes skipped an attached `-K` file and a method or body given on the command line. | High | The config file, command-line method, and body are checked together. A URL-only `GET` stays allowed. |
+| `git symbolic-ref -m` skipped HEAD tracking. | Medium | Options before `HEAD` are skipped, and the new branch is recorded. |
+| Piped `printf --` hid the script text. | High | `printf --` and `echo` options are removed before the piped script is checked. |
+| A two-argument branch rename recorded the wrong current branch. | High | The current branch changes only when the renamed branch is the current branch. |
+| A stderr append made a truncating script write unreadable. | Medium | Append is tracked for each redirect, so `> file 2>> log` keeps the new file text. |
+| `env -S` hid a Git helper assignment that was not the first word. | High | Helper assignments inside the split string are inspected. |
+| A safe pager or editor name ignored later arguments such as `vim -c` or `less +!`. | Medium | Only a bare pager or editor name is allowed. |
+| A rename in another directory changed the branch used for the next push. | High | Branch tracking updates only the checkout that the command targets. |
+| Unreadable `xargs -I` input denied ordinary commands such as `git add`. | Medium | Ordinary commands stay allowed. Launchers and guarded Git verbs stay denied when the input cannot be read. |
+| `--note-file` could publish `/proc/self/environ` or `.npmrc`. | High | Those paths are secret, and the workflow CLI refuses a note that contains credentials. |
+| Interpreter code could print a token or call a merge URL. | Medium | Interpreter payloads that read a secret environment variable or name a merge or protection URL are denied. |
+| `include.path` and other Git helpers could launch a program. | Medium | Those config keys are denied for `-c`, `--config-env`, and `git config`. |
+| `GIT_DIR` and `--git-dir` could push `main` from another repository. | Medium | The push check resolves the repository Git will use. `GIT_WORK_TREE` alone did not change the pushed branch. |
+| `$IFS` and a command substitution could hide `git` or `gh`. | Medium | `$IFS` is treated as whitespace, and an unresolved command name cannot run a protected push, merge, or deploy. |
 
 ## Remaining blockers
 

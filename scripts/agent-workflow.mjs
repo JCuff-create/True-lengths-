@@ -2,6 +2,7 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { hasSecretContent, isSecretPath } from '../.cursor/hooks/policy.mjs';
 import { createWorkflow, loadConfig, WorkflowError } from './agent-workflow-core.mjs';
 import { createGitHubBackend } from './agent-workflow-github.mjs';
 
@@ -30,6 +31,18 @@ const commands = {
   escalate: [2, (w, [i, r], o) => w.escalate(i, r, o)],
 };
 
+function readNote(file) {
+  if (isSecretPath(file)) throw new WorkflowError('SECRET_NOTE', 'Note files cannot be credential or environment files.', 1);
+  let real = file;
+  try { real = realpathSync(file); } catch { /* missing files fail on read */ }
+  if (isSecretPath(real)) throw new WorkflowError('SECRET_NOTE', 'Note files cannot be credential or environment files.', 1);
+  const note = readFileSync(file, 'utf8');
+  if (hasSecretContent(note) || /(?:^|\0)(?:GH_TOKEN|GITHUB_TOKEN|NPM_TOKEN|OPENAI_API_KEY|GEMINI_API_KEY)=/.test(note)) {
+    throw new WorkflowError('SECRET_NOTE', 'Note files cannot contain credentials.', 1);
+  }
+  return note;
+}
+
 export async function main(argv) {
   try {
     const { values, positionals } = parseArgs({
@@ -41,7 +54,7 @@ export async function main(argv) {
     const command = Object.hasOwn(commands, name ?? '') ? commands[name] : null;
     if (!command || args.length !== command[0]) throw new WorkflowError('USAGE', USAGE, 1);
     const options = { ...values };
-    if (values['note-file']) options.note = readFileSync(values['note-file'], 'utf8');
+    if (values['note-file']) options.note = readNote(values['note-file']);
     const config = loadConfig();
     const result = await command[1](createWorkflow(createGitHubBackend(config), config), args, options);
     console.log(JSON.stringify(result, null, 2));
