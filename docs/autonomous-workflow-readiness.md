@@ -161,6 +161,19 @@ Bugbot reported eight findings and the security reviewer reported three findings
 | Unreadable `xargs -I` skipped `sudo`, `command`, and a placeholder command. | High | Those launches are denied when the input cannot be read. `xargs -I{} git add {}` stays allowed. |
 | A same-line write or pipe into `python` or `node` skipped the script text. | High | Interpreter files and pipes written on the same line are checked before the interpreter runs. |
 
+## Expanded HEAD and interpreter review remediation (2026-12-31)
+
+Bugbot reported six findings on `64192ce`.
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| `$(printf HEAD)` skipped the current-branch push check. | High | An expanded `HEAD` destination uses the same current-branch and unknown-checkout checks as a literal `HEAD`. |
+| `git -C other --git-dir=.git` was judged against the original checkout. | High | `.git` is resolved in the directory selected by `-C`. |
+| A pipe into an interpreter was treated as a script even when a script file was present. | Medium | Piped stdin is inspected as a script only when the interpreter reads the program from stdin. |
+| `python3 < file` skipped a same-line script write. | High | A stdin redirect is inspected when the interpreter reads the program from stdin. |
+| A heredoc write was treated as unreadable before `python` or `node`. | Medium | A same-line heredoc body is recorded and checked before the interpreter runs. |
+| `python3 -W ignore` and `node -r` skipped the written script. | High | Option values are skipped, and any same-line written argument is inspected. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.

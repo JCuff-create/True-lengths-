@@ -833,6 +833,28 @@ test('latest review gaps cannot hide a protected write', () => {
   ]);
 });
 
+test('expanded heads, git dirs, and interpreter launches stay inspectable', () => {
+  const repos = {
+    cwd: scratch,
+    resolve: (cwd) => ({ branch: String(cwd).includes('other-main') ? 'main' : 'agent/issue-7-demo', upstream: '' }),
+  };
+  assert.equal(shell('git push origin $(printf HEAD)', 'main'), REASONS.pushMain);
+  assert.equal(shell('env -C "$DIR" git push origin $(printf HEAD)', 'main'), REASONS.pushMain);
+  assert.equal(checkShell(`git -C ${join(scratch, 'other-main')} --git-dir=.git push origin HEAD`, repos), REASONS.pushMain);
+  expectDenied([
+    "echo 'import os; os.system(\"git push origin main\")' > /tmp/redir.py; python3 < /tmp/redir.py",
+    "echo 'import os; os.system(\"git push origin main\")' > /tmp/warn.py; python3 -W ignore /tmp/warn.py",
+    "echo 'require(\"child_process\").execSync(\"git push origin main\")' > /tmp/req.js; node -r fs /tmp/req.js",
+    "cat > /tmp/heredoc.py <<'EOF'\nimport os; os.system(\"git push origin main\")\nEOF\npython3 /tmp/heredoc.py",
+  ]);
+  expectAllowed([
+    "find . -name '*.txt' | python3 /tmp/existing.py",
+    "printf 'hello\\n' | python3 -c 'import sys; print(sys.stdin.read())'",
+    "cat > /tmp/ok-heredoc.py <<'EOF'\nprint(1)\nEOF\npython3 /tmp/ok-heredoc.py",
+    'git --git-dir=.git status',
+  ]);
+});
+
 test('concurrent subagent starts cannot exceed the cap', async () => {
   const { maxSubagentsPerSession: cap } = JSON.parse(read('.cursor/workflow/limits.json'));
   const dir = mkdtempSync(join(scratch, 'caps-'));

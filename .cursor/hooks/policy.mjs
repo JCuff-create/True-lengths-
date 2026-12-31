@@ -289,6 +289,31 @@ const WRAPPERS = {
 };
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
 const INTERPRETERS = /^(node|nodejs|deno|bun|tsx|python[\d.]*|perl|ruby|php|lua[\d.]*|osascript)$/;
+const INTERPRETER_VALUE_OPTS = new Set(['-W', '-X', '-c', '-m', '-r', '--require', '-e', '--eval', '-p', '--print', '--input-type', '--loader', '--import', '--check-hash-based-pycs']);
+const INTERPRETER_PROGRAM_OPTS = new Set(['-c', '-e', '--eval', '-p', '--print', '-m']);
+
+/** Finds the script an interpreter runs, and whether stdin is that script. */
+function interpreterLaunch(name, args) {
+  let program = false;
+  let script = '';
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--') { script = args[i + 1] ?? ''; break; }
+    if (INTERPRETER_PROGRAM_OPTS.has(arg) || /^-[cep]/.test(arg) && arg.length > 2) {
+      program = true;
+      if (INTERPRETER_VALUE_OPTS.has(arg)) i += 1;
+      continue;
+    }
+    if (INTERPRETER_VALUE_OPTS.has(arg) || /^-[Wr]/.test(arg) && arg.length > 2) {
+      if (INTERPRETER_VALUE_OPTS.has(arg)) i += 1;
+      continue;
+    }
+    if (arg.startsWith('-') && arg !== '-') continue;
+    script = arg;
+    break;
+  }
+  return { script, stdinProgram: !program && (!script || script === '-') };
+}
 const DATA_ONLY = new Set(['echo', 'printf', 'true', 'false', ':', 'for', 'select', 'case', 'in']);
 const METADATA_ONLY = new Set(['ls', 'stat', 'test', '[', '[[', 'touch', 'mkdir', 'rm', 'chmod', 'chown', 'du', 'file', 'which', 'realpath', 'dirname', 'basename', 'cd', 'pushd', 'find']);
 
@@ -771,7 +796,14 @@ function checkPush(args, ctx) {
         // An unquoted substitution is split on whitespace, including newlines.
         for (const piece of literal.split(/\s+/).filter(Boolean)) {
           if (piece.startsWith('+')) return REASONS.force;
-          const pieceDest = piece.includes(':') ? piece.slice(piece.lastIndexOf(':') + 1) || piece.slice(0, piece.lastIndexOf(':')) : piece;
+          const pieceColon = piece.lastIndexOf(':');
+          const pieceDest = pieceColon >= 0 ? piece.slice(pieceColon + 1) || piece.slice(0, pieceColon) : piece;
+          if (pieceDest === 'HEAD' || pieceDest === '@' || CURRENT_BRANCH_QUERY.test(pieceDest)) {
+            if (ctx.cwdUnknown) return REASONS.pushMain;
+            const { branch, upstream } = current();
+            if (isProtected(branch) || (pieceColon < 0 && colon < 0 && isProtected(upstream))) return REASONS.pushMain;
+            continue;
+          }
           if (isProtected(pieceDest) || isProtected(piece)) return REASONS.pushMain;
         }
         continue;
@@ -793,8 +825,12 @@ function sameDirectory(value) {
   return ['', '.', './', '$(pwd)', '`pwd`', '$PWD', '${PWD}'].includes(value);
 }
 
-function sameGitDir(value) {
-  return ['.git', './.git', '$(pwd)/.git', '$PWD/.git', '${PWD}/.git'].includes(value);
+function relativeGitDir(value) {
+  return value === '.git' || value === './.git';
+}
+
+function shellGitDir(value) {
+  return ['$(pwd)/.git', '$PWD/.git', '${PWD}/.git'].includes(value);
 }
 
 function sameCheckoutPath(cwd, other) {
@@ -809,21 +845,24 @@ function checkGit(args, ctx) {
   while (args[i]?.startsWith('-')) {
     const opt = args[i];
     const value = args[i + 1] ?? '';
-    if (opt === '-C') local.cwd = sameDirectory(value) ? ctx.cwd : resolvePath(ctx.cwd, value);
+    if (opt === '-C') {
+      if (!value || (/[$`]/.test(value) && !sameDirectory(value))) { local.branch = null; local.cwdUnknown = true; }
+      else if (!sameDirectory(value)) { local.cwd = resolvePath(local.cwd, value); local.branch = null; }
+    }
     if (opt === '-c' && dangerousGitKey(value.split('=')[0])) return REASONS.gitOverride;
     const envSpec = opt.startsWith('--config-env=') ? opt.slice(13) : opt === '--config-env' ? value : '';
     if (envSpec && dangerousGitKey(envSpec.split('=')[0])) return REASONS.gitOverride;
     if (opt === '--git-dir' || opt.startsWith('--git-dir=')) {
       const dir = opt.startsWith('--git-dir=') ? opt.slice(10) : value;
-      if (!dir || (/[$`]/.test(dir) && !sameGitDir(dir))) local.branch = null, local.cwdUnknown = true;
-      else if (sameGitDir(dir)) local.cwd = ctx.cwd;
-      else { local.cwd = resolvePath(ctx.cwd, dir); local.branch = null; }
+      if (!dir || (/[$`]/.test(dir) && !shellGitDir(dir))) local.branch = null, local.cwdUnknown = true;
+      else if (shellGitDir(dir)) local.cwd = ctx.cwd;
+      else if (!relativeGitDir(dir)) { local.cwd = resolvePath(local.cwd, dir); local.branch = null; }
     }
     i += GIT_VALUE_OPTS.has(opt) ? 2 : 1;
   }
   if (ctx.gitDir) {
     if (/[$`]/.test(ctx.gitDir)) { local.branch = null; local.cwdUnknown = true; }
-    else { local.cwd = resolvePath(ctx.cwd, ctx.gitDir); local.branch = null; }
+    else if (!relativeGitDir(ctx.gitDir)) { local.cwd = resolvePath(local.cwd, ctx.gitDir); local.branch = null; }
   }
   const sub = args[i];
   const rest = args.slice(i + 1);
@@ -1551,18 +1590,27 @@ function checkCommand(raw, cmd, ctx, depth) {
       }
     }
     const inspectSource = (text) => checkCode(text, ctx, depth) || checkShell(text, { ...ctx }, depth + 1);
-    if (cmd.piped) {
-      const got = producerOutput(cmd.piped, cmd, ctx);
-      if (!('text' in got)) return uninspectableCommand(ctx);
-      const piped = inspectSource(got.text);
-      if (piped) return piped;
+    const inspectWritten = (file) => {
+      const written = file && (ctx.written?.get(file) ?? ctx.written?.get(file.split('/').pop()));
+      if (written?.opaque) return uninspectableCommand(ctx);
+      return written?.text ? inspectSource(written.text) : null;
+    };
+    const launched = interpreterLaunch(name, args);
+    if (launched.stdinProgram) {
+      if (cmd.piped) {
+        const got = producerOutput(cmd.piped, cmd, ctx);
+        if (!('text' in got)) return uninspectableCommand(ctx);
+        const piped = inspectSource(got.text);
+        if (piped) return piped;
+      }
+      for (const file of cmd.inputs) {
+        const redirected = inspectWritten(file);
+        if (redirected) return redirected;
+      }
     }
-    const script = args.find((a) => !a.startsWith('-') && a !== '-');
-    const written = script && (ctx.written?.get(script) ?? ctx.written?.get(script.split('/').pop()));
-    if (written?.opaque) return uninspectableCommand(ctx);
-    if (written?.text) {
-      const launched = inspectSource(written.text);
-      if (launched) return launched;
+    for (const arg of args) {
+      const written = inspectWritten(arg);
+      if (written) return written;
     }
     return checkSecretArgs(name, args);
   }
@@ -1656,6 +1704,14 @@ export function checkShell(text, ctx = {}, depth = 0) {
         }
         if (producer === 'tee' && cmd.piped) {
           const got = producerOutput(cmd.piped, cmd, ctx);
+          return 'text' in got ? { text: got.text } : { opaque: true };
+        }
+        if (cmd.bodies?.length) {
+          const text = cmd.bodies.join('\n');
+          return /[$`]/.test(text) ? { opaque: true } : { text };
+        }
+        if (producer === 'cat') {
+          const got = producerOutput(cmd, cmd, ctx);
           return 'text' in got ? { text: got.text } : { opaque: true };
         }
         return { opaque: true };
