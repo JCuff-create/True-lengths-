@@ -94,6 +94,17 @@ The security reviewer reported two findings on `d67e5d7`. Both still reproduced 
 | Denied actions launched through `eval`, `source`, `awk`, `sed`, `lua`, or `GIT_CONFIG_*` aliases were not rechecked. | Medium | Literal substitutions passed to `eval`, `bash -c`, and `source` are expanded and checked. `awk`, `sed`, and `lua` command strings are inspected. `GIT_CONFIG_*` aliases are denied. |
 | Unresolved expansions still allowed protected writes. | Medium | A push destination or API path that is still a variable is denied. A GraphQL query supplied only as a shell variable is denied. `$(printf main)` in a ref path is expanded before the write is checked. |
 
+## Printf reuse and xargs review remediation (2026-12-30)
+
+Bugbot and the security reviewer reported four findings on `c631a14`. They still reproduced on `f4c79a1`.
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| `printf` format reuse dropped later arguments. | High | The decoder reuses a `%s` format until every argument is consumed, matching `printf`. |
+| Bare `xargs git` hid a blocked verb supplied on stdin. | High | Unreadable `xargs` input is denied when `git` has no subcommand yet. |
+| `xargs -I` checked only the first input item. | High | Each replacement is checked. A later `main` item is denied. |
+| A later `xargs -I` item could update `main`. | Medium | Same correction as the `xargs -I` finding. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.

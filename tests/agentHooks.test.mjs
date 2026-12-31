@@ -642,6 +642,21 @@ test('indirect launches and unresolved expansions cannot hide protected writes',
   ]);
 });
 
+test('printf reuse and later xargs items cannot hide a protected write', () => {
+  assert.equal(shell("printf '%s\\n' HEAD:feature HEAD:main | xargs git push origin"), REASONS.pushMain);
+  assert.equal(shell("printf '%s\\n' feature main | xargs -I{} git push origin HEAD:{}"), REASONS.pushMain);
+  assert.equal(shell("printf 'feature\\nmain\\n' | xargs -I{} git push origin HEAD:{}"), REASONS.pushMain);
+  assert.equal(shell("printf '%s' '{ viewer { login } }' 'mutation { mergePullRequest(input: {}) { clientMutationId } }' | gh api graphql --input -"), REASONS.prMerge);
+  assert.equal(shell('xargs git'), REASONS.pushTarget);
+  assert.equal(shell('find . | xargs git'), REASONS.pushTarget);
+  expectAllowed([
+    'xargs git status',
+    'find . | xargs git add',
+    "printf '%s\\n' feature | xargs -I{} git push origin HEAD:{}",
+    "printf '%s\\n' HEAD:feature | xargs git push origin",
+  ]);
+});
+
 test('concurrent subagent starts cannot exceed the cap', async () => {
   const { maxSubagentsPerSession: cap } = JSON.parse(read('.cursor/workflow/limits.json'));
   const dir = mkdtempSync(join(scratch, 'caps-'));

@@ -501,22 +501,26 @@ export function resolveBranch(cwd) {
 
 const PRINTF_ESCAPES = { n: '\n', t: '\t', r: '\r', '\\': '\\', a: '\x07', b: '\b', f: '\f', v: '\v' };
 
-/** Decodes a printf format that uses only %s and simple escapes. */
+/** Decodes a printf format that uses only %s and simple escapes, reusing it until the arguments are consumed. */
 function decodePrintf(format, args) {
   let out = '';
   let arg = 0;
-  for (let i = 0; i < format.length; i += 1) {
-    if (format[i] === '\\') {
-      const next = format[i + 1];
-      if (!Object.hasOwn(PRINTF_ESCAPES, next)) return null;
-      out += PRINTF_ESCAPES[next];
-      i += 1;
-    } else if (format[i] === '%' && format[i + 1] === 's') {
-      out += args[arg++] ?? '';
-      i += 1;
-    } else if (format[i] === '%') return null;
-    else out += format[i];
-  }
+  do {
+    const before = arg;
+    for (let i = 0; i < format.length; i += 1) {
+      if (format[i] === '\\') {
+        const next = format[i + 1];
+        if (!Object.hasOwn(PRINTF_ESCAPES, next)) return null;
+        out += PRINTF_ESCAPES[next];
+        i += 1;
+      } else if (format[i] === '%' && format[i + 1] === 's') {
+        out += args[arg++] ?? '';
+        i += 1;
+      } else if (format[i] === '%') return null;
+      else out += format[i];
+    }
+    if (arg === before) break;
+  } while (arg < args.length);
   return out;
 }
 
@@ -1172,7 +1176,8 @@ function xargsGuarded(words) {
   if (name !== 'git') return XARGS_GUARDED.has(name);
   let i = 1;
   while (words[i]?.startsWith('-')) i += GIT_VALUE_OPTS.has(words[i]) ? 2 : 1;
-  return ['push', 'send-pack', 'merge', 'subtree'].includes(words[i]);
+  // A bare `git` can receive push, merge, or credential from stdin.
+  return !words[i] || ['push', 'send-pack', 'merge', 'subtree', 'credential'].includes(words[i]) || words[i].startsWith('credential-');
 }
 
 function xargsInput(opts, cmd, ctx) {
@@ -1180,24 +1185,25 @@ function xargsInput(opts, cmd, ctx) {
   return stdinBody(cmd, cmd, ctx);
 }
 
-function splitXargs(text, delim) {
+function splitXargs(text, delim, lines = false) {
   if (delim === '\0') return text.split('\0').filter(Boolean);
   if (delim) {
     const decoded = delim.replace(/\\n/g, '\n').replace(/\\t/g, '\t').replace(/\\0/g, '\0').replace(/\\\\/g, '\\');
     return text.split(decoded).map((part) => part.trim()).filter(Boolean);
   }
+  if (lines) return text.split('\n').map((part) => part.trim()).filter(Boolean);
   return text.trim().split(/\s+/).filter(Boolean);
 }
 
-/** Builds the command xargs would run, or leaves ordinary commands unchanged. */
+/** Builds the commands xargs would run, or leaves ordinary commands unchanged. */
 function applyXargs(opts, words, cmd, ctx) {
   const guarded = xargsGuarded(words);
   const input = xargsInput(opts, cmd, ctx);
   if (!('text' in input)) return guarded ? { reason: REASONS.pushTarget } : {};
-  const items = splitXargs(input.text, opts.delim);
+  const items = splitXargs(input.text, opts.delim, Boolean(opts.replace));
   if (opts.replace) {
     if (!items.length) return {};
-    return { words: words.map((word) => word.split(opts.replace).join(items[0])) };
+    return { variants: items.map((item) => words.map((word) => word.split(opts.replace).join(item))) };
   }
   return { words: [...words, ...items] };
 }
@@ -1218,6 +1224,13 @@ function checkCommand(raw, cmd, ctx, depth) {
   if (found.xargs) {
     const applied = applyXargs(found.xargs, words, cmd, ctx);
     if (applied.reason) return applied.reason;
+    if (applied.variants) {
+      for (const variant of applied.variants) {
+        const reason = checkCommand(variant, { ...cmd, piped: null, stdin: [] }, ctx, depth + 1);
+        if (reason) return reason;
+      }
+      return null;
+    }
     if (applied.words) {
       words.length = 0;
       words.push(...applied.words);
