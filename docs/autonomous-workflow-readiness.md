@@ -75,6 +75,16 @@ Bugbot and the security reviewer reported five more findings on `d6322e7`.
 | `env -C` left relative GraphQL body paths unchanged. | Medium | `env -C`, `env --chdir`, and `sudo -D` update the directory used to read the body. |
 | Push destinations from `printf`, `echo`, or `xargs` were treated as the current branch. | Medium | Literal substitutions are expanded, and `xargs` appends its input before the push is checked. |
 
+## Printf and xargs review remediation (2026-12-30)
+
+Bugbot reported three findings on `d67e5d7`.
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| `printf` push destinations were not expanded. | High | `%s` and simple escapes are decoded, and a format the hook cannot decode is denied. |
+| `xargs -I`, `-d`, `-0`, and `-a` could hide a push target. | Medium | Those options are applied before the push is checked. Unreadable input to a push is denied. |
+| `xargs git add` and `xargs git status` were blocked. | Medium | Unreadable `xargs` input is denied only for push, merge, and the other guarded commands. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.

@@ -581,7 +581,20 @@ test('substituted and xargs push destinations are checked', () => {
     'git push origin "$(git branch --show-current)"',
     'echo HEAD:feature | xargs git push origin',
     'find . -name "*.js" | xargs grep foo',
+    'find . | xargs git add',
+    'xargs git status',
+    'find . -name "*.js" | xargs git diff',
   ]);
+  expectDenied([
+    "git push origin HEAD:$(printf '%s' main)",
+    "git push origin $(printf 'main\\n')",
+    'echo main | xargs -I{} git push origin HEAD:{}',
+    'echo ma | xargs -I{} git push origin HEAD:{}in',
+    'printf "HEAD:main\\n" | xargs -d "\\n" git push origin',
+    'printf "HEAD:main,skip" | xargs -d , git push origin',
+  ], REASONS.pushMain);
+  assert.equal(shell('printf "HEAD:main\\0" | xargs -0 git push origin'), REASONS.pushTarget);
+  assert.equal(shell('xargs -a refs.txt git push origin'), REASONS.pushTarget);
   assert.equal(shell('git push origin "$(git branch --show-current)"', 'main'), REASONS.pushMain);
 });
 

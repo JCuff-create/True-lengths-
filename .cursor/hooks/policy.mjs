@@ -17,6 +17,7 @@ export const REASONS = {
   secret: 'Reading secret files is blocked.',
   secretFile: 'Secret or backup files cannot be read by agents.',
   graphqlBody: 'This GraphQL request body cannot be inspected. Pass the query inline, in a heredoc, or from an existing file in a separate command.',
+  pushTarget: 'This xargs input cannot be inspected, so the command it would run is blocked.',
   gitOverride: 'Git aliases and push overrides are blocked.',
   subagent: "Subagents cannot merge, deploy, or change production without the owner's explicit approval.",
 };
@@ -459,10 +460,17 @@ function unwrap(input, found = { calls: [], alternates: [] }) {
     if (name === 'env' || name === 'genv') { i = unwrapEnv(words, i + 1, found); continue; }
     if (!Object.hasOwn(WRAPPERS, name)) break;
     if (name === 'command' && /^-[vV]$/.test(words[i + 1] || '')) return ['which'];
-    if (name === 'xargs') found.xargs = true;
+    if (name === 'xargs') found.xargs = { replace: null, delim: null, file: null };
     i += 1;
-    while (words[i]?.startsWith('-')) {
+    while (words[i]?.startsWith('-') && words[i] !== '-') {
       const opt = words[i];
+      if (name === 'xargs') {
+        const value = WRAPPERS.xargs.includes(opt) ? words[i + 1] ?? '' : opt.length > 2 ? opt.slice(2) : '';
+        if (opt === '-I' || opt === '-i' || opt.startsWith('-I') || opt === '--replace' || opt.startsWith('--replace=')) found.xargs.replace = opt.startsWith('--replace=') ? opt.slice(10) : value || '{}';
+        else if (opt === '-d' || opt.startsWith('-d') || opt === '--delimiter' || opt.startsWith('--delimiter=')) found.xargs.delim = opt.startsWith('--delimiter=') ? opt.slice(12) : value;
+        else if (opt === '-0' || opt === '--null') found.xargs.delim = '\0';
+        else if (opt === '-a' || opt.startsWith('-a') || opt === '--arg-file' || opt.startsWith('--arg-file=')) found.xargs.file = opt.startsWith('--arg-file=') ? opt.slice(11) : value;
+      }
       if ((name === 'sudo' || name === 'doas') && (opt === '-D' || opt === '--chdir' || opt.startsWith('--chdir='))) {
         found.chdir = opt.startsWith('--chdir=') ? opt.slice(8) : words[i + 1] ?? '';
       } else if (name === 'sudo' && /^-D.+/.test(opt)) found.chdir = opt.slice(2);
@@ -490,15 +498,47 @@ export function resolveBranch(cwd) {
   return { branch, upstream };
 }
 
+const PRINTF_ESCAPES = { n: '\n', t: '\t', r: '\r', '\\': '\\', a: '\x07', b: '\b', f: '\f', v: '\v' };
+
+/** Decodes a printf format that uses only %s and simple escapes. */
+function decodePrintf(format, args) {
+  let out = '';
+  let arg = 0;
+  for (let i = 0; i < format.length; i += 1) {
+    if (format[i] === '\\') {
+      const next = format[i + 1];
+      if (!Object.hasOwn(PRINTF_ESCAPES, next)) return null;
+      out += PRINTF_ESCAPES[next];
+      i += 1;
+    } else if (format[i] === '%' && format[i + 1] === 's') {
+      out += args[arg++] ?? '';
+      i += 1;
+    } else if (format[i] === '%') return null;
+    else out += format[i];
+  }
+  return out;
+}
+
+function unquoteWord(word) {
+  return word.replace(/^(['"])([\s\S]*)\1$/, '$2');
+}
+
 /** Expands echo and printf substitutions in a push destination, or returns null. */
 function literalSubstitution(dest) {
   let unresolved = false;
   const out = dest.replace(/\$\(([^)]*)\)|`([^`]*)`/g, (all, a, b) => {
     const inner = (a ?? b).trim();
     if (/^git\s+(?:branch\s+--show-current|rev-parse\s+--abbrev-ref\s+HEAD)\s*$/.test(inner)) return all;
-    const m = /^(?:\/\S+\/)?(?:printf|echo)(?:\s+-[neE]+)*\s+([\s\S]+)$/.exec(inner);
-    if (!m || /[$`]/.test(m[1])) { unresolved = true; return ''; }
-    return m[1].replace(/^(['"])([\s\S]*)\1$/, '$2');
+    const m = /^(?:\/\S+\/)?(printf|echo)((?:\s+-[neE]+)*)\s+([\s\S]+)$/.exec(inner);
+    if (!m || /[$`]/.test(m[3])) { unresolved = true; return ''; }
+    const words = m[3].match(/'[^']*'|"[^"]*"|\S+/g) ?? [];
+    let text;
+    if (m[1] === 'printf') text = decodePrintf(unquoteWord(words[0] ?? ''), words.slice(1).map(unquoteWord));
+    else if (m[2].includes('e')) text = null;
+    else text = words.map(unquoteWord).join(' ');
+    if (text === null) { unresolved = true; return ''; }
+    // Command substitution drops trailing newlines.
+    return text.replace(/\n+$/, '');
   });
   return unresolved ? null : out;
 }
@@ -708,8 +748,13 @@ function producerOutput(producer, cmd, ctx) {
   if (name === 'echo' || name === 'printf') {
     const text = args.join(' ');
     // Escapes, expansions, and format directives can assemble a name at run time.
-    if (/[\\$`]/.test(text) || (name === 'printf' && /%(?!s)/.test(args[0] ?? ''))) return { reason: uninspectable(ctx) };
-    return { text: `${text}\n${args.join('')}` };
+    if (/[$`]/.test(text)) return { reason: uninspectable(ctx) };
+    if (name === 'printf') {
+      const decoded = decodePrintf(args[0] ?? '', args.slice(1));
+      return decoded === null ? { reason: uninspectable(ctx) } : { text: decoded };
+    }
+    if (/[\\]/.test(text)) return { reason: uninspectable(ctx) };
+    return { text: `${args.join(' ')}\n` };
   }
   return { reason: uninspectable(ctx) };
 }
@@ -1035,6 +1080,43 @@ function checkCode(code, ctx, depth) {
   return checkGraphql(code);
 }
 
+const XARGS_GUARDED = new Set(['gh', 'firebase', 'firebase-tools', 'gcloud', 'curl', 'wget', 'http', 'https', 'xh']);
+
+function xargsGuarded(words) {
+  const name = commandName(words[0] ?? '');
+  if (name !== 'git') return XARGS_GUARDED.has(name);
+  let i = 1;
+  while (words[i]?.startsWith('-')) i += GIT_VALUE_OPTS.has(words[i]) ? 2 : 1;
+  return ['push', 'send-pack', 'merge', 'subtree'].includes(words[i]);
+}
+
+function xargsInput(opts, cmd, ctx) {
+  if (opts.file) return readBodyFile(opts.file, cmd, ctx);
+  return stdinBody(cmd, cmd, ctx);
+}
+
+function splitXargs(text, delim) {
+  if (delim === '\0') return text.split('\0').filter(Boolean);
+  if (delim) {
+    const decoded = delim.replace(/\\n/g, '\n').replace(/\\t/g, '\t').replace(/\\0/g, '\0').replace(/\\\\/g, '\\');
+    return text.split(decoded).map((part) => part.trim()).filter(Boolean);
+  }
+  return text.trim().split(/\s+/).filter(Boolean);
+}
+
+/** Builds the command xargs would run, or leaves ordinary commands unchanged. */
+function applyXargs(opts, words, cmd, ctx) {
+  const guarded = xargsGuarded(words);
+  const input = xargsInput(opts, cmd, ctx);
+  if (!('text' in input)) return guarded ? { reason: REASONS.pushTarget } : {};
+  const items = splitXargs(input.text, opts.delim);
+  if (opts.replace) {
+    if (!items.length) return {};
+    return { words: words.map((word) => word.split(opts.replace).join(items[0])) };
+  }
+  return { words: [...words, ...items] };
+}
+
 // ---------------------------------------------------------------- dispatch
 
 function checkCommand(raw, cmd, ctx, depth) {
@@ -1046,10 +1128,13 @@ function checkCommand(raw, cmd, ctx, depth) {
     if (!found.chdir || /[$`]/.test(found.chdir)) ctx = { ...ctx, cwdUnknown: true, branch: null };
     else ctx = { ...ctx, cwd: resolvePath(ctx.cwd, found.chdir), branch: null };
   }
-  if (found.xargs && ['git', 'gh', 'firebase', 'firebase-tools', 'gcloud', 'curl', 'wget', 'http', 'https', 'xh'].includes(commandName(words[0] ?? ''))) {
-    const extra = stdinBody(cmd, cmd, ctx);
-    if (!('text' in extra)) return extra.reason ?? REASONS.pushMain;
-    words.push(...extra.text.trim().split(/\s+/).filter(Boolean));
+  if (found.xargs) {
+    const applied = applyXargs(found.xargs, words, cmd, ctx);
+    if (applied.reason) return applied.reason;
+    if (applied.words) {
+      words.length = 0;
+      words.push(...applied.words);
+    }
   }
   for (const { call, scriptShell } of found.calls) {
     const reason = checkShell(call, { ...ctx }, depth + 1)
