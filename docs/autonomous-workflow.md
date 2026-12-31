@@ -147,7 +147,7 @@ The decisions live in `.cursor/hooks/policy.mjs`. The three guard hooks fail clo
 
 Pass a GraphQL query inline, in a heredoc, or from an existing file that no earlier command on the same line modifies.
 
-Hooks inspect text. They cannot see inside a script file that `source` or a shell runs by path, and the subagent check is a heuristic over natural language. A push destination or GraphQL query held only in a shell variable is denied because the hook cannot expand it.
+Hooks inspect text and a readable shell script named by path. The subagent check is a heuristic over natural language. A push destination or GraphQL query held only in a shell variable is denied because the hook cannot expand it.
 
 ## Development environment
 

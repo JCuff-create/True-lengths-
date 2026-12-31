@@ -289,29 +289,56 @@ const WRAPPERS = {
 };
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
 const INTERPRETERS = /^(node|nodejs|deno|bun|tsx|python[\d.]*|perl|ruby|php|lua[\d.]*|osascript)$/;
-const INTERPRETER_VALUE_OPTS = new Set(['-W', '-X', '-c', '-m', '-r', '--require', '-e', '--eval', '-p', '--print', '--input-type', '--loader', '--import', '--check-hash-based-pycs']);
-const INTERPRETER_PROGRAM_OPTS = new Set(['-c', '-e', '--eval', '-p', '--print', '-m']);
+const NODE_VALUE_OPTS = ['-r', '--require', '-e', '--eval', '-p', '--print', '--input-type', '--loader', '--import', '--title', '--conditions', '--env-file', '--env-file-if-exists', '--inspect-port', '--redirect-warnings'];
+const INTERPRETER_SPECS = {
+  python: { program: ['-c', '-m'], value: ['-c', '-m', '-W', '-X', '--check-hash-based-pycs'], attached: /^-[cmWX].+/ },
+  perl: { program: ['-e', '-E'], value: ['-e', '-E', '-I', '-M', '-m', '-F', '-x'], attached: /^-[eEIMmxF].+/ },
+  ruby: { program: ['-e'], value: ['-e', '-I', '-r', '-C', '-E', '-F', '-K', '-S', '-W', '-x'], attached: /^-[eIrCEFKSWx].+/ },
+  lua: { program: ['-e'], value: ['-e', '-l'], attached: /^-[el].+/ },
+  php: { program: ['-r'], value: ['-r', '-d', '-c', '-f'], attached: /^-[rdcf].+/ },
+  deno: { program: ['eval'], value: NODE_VALUE_OPTS, attached: /^$/, subcommands: ['run'] },
+  bun: { program: ['-e', '--eval', '-p', '--print'], value: NODE_VALUE_OPTS, attached: /^-[ep].+/, subcommands: ['run', 'exec'] },
+  node: { program: ['-e', '--eval', '-p', '--print'], value: NODE_VALUE_OPTS, attached: /^-[rep].+/ },
+};
+
+function interpreterSpec(name) {
+  if (/^python/.test(name)) return INTERPRETER_SPECS.python;
+  if (name === 'perl' || name === 'ruby' || name === 'php' || name === 'deno' || name === 'bun') return INTERPRETER_SPECS[name];
+  if (/^lua/.test(name)) return INTERPRETER_SPECS.lua;
+  return INTERPRETER_SPECS.node;
+}
+
+const looksLikeScript = (arg) => arg === '-' || arg.includes('/') || /\.[A-Za-z0-9]+$/.test(arg);
 
 /** Finds the script an interpreter runs, and whether stdin is that script. */
 function interpreterLaunch(name, args) {
+  const spec = interpreterSpec(name);
+  const programOpts = new Set(spec.program);
+  const valueOpts = new Set(spec.value);
+  const subcommands = new Set(spec.subcommands ?? []);
   let program = false;
   let script = '';
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === '--') { script = args[i + 1] ?? ''; break; }
-    if (INTERPRETER_PROGRAM_OPTS.has(arg) || /^-[cep]/.test(arg) && arg.length > 2) {
+    if (programOpts.has(arg) || (spec.attached.test(arg) && [...programOpts].some((opt) => opt.length === 2 && arg.startsWith(opt)))) {
       program = true;
-      if (INTERPRETER_VALUE_OPTS.has(arg)) i += 1;
+      if (valueOpts.has(arg)) i += 1;
       continue;
     }
-    if (INTERPRETER_VALUE_OPTS.has(arg) || /^-[Wr]/.test(arg) && arg.length > 2) {
-      if (INTERPRETER_VALUE_OPTS.has(arg)) i += 1;
+    if (valueOpts.has(arg) || (spec.attached.test(arg) && [...valueOpts].some((opt) => opt.length === 2 && arg.startsWith(opt)))) {
+      if (valueOpts.has(arg)) i += 1;
       continue;
     }
     if (arg.startsWith('-') && arg !== '-') continue;
     if (program) break;
-    script = arg;
-    break;
+    if (!script && subcommands.has(arg)) continue;
+    if (!script) {
+      script = arg;
+      if (looksLikeScript(arg)) break;
+      continue;
+    }
+    if (looksLikeScript(arg)) { script = arg; break; }
   }
   return { script, stdinProgram: !program && (!script || script === '-') };
 }
@@ -591,6 +618,24 @@ function expandCommandSubstitutions(text) {
 const CURRENT_BRANCH_QUERY = /^\$\((?:git\s+branch\s+--show-current|git\s+rev-parse\s+--abbrev-ref\s+HEAD)\)$|^`(?:git\s+branch\s+--show-current|git\s+rev-parse\s+--abbrev-ref\s+HEAD)`$/;
 
 /** Expands a write target, or returns null when a substitution or variable remains. */
+function expandIfs(text) {
+  return String(text)
+    .replace(/\$\{IFS(?::?\+)([^}]*)\}/g, '$1')
+    .replace(/\$\{IFS[^}]*\}|\$IFS\b/g, ' ');
+}
+
+function checkScriptFile(file, ctx, depth) {
+  if (!file || /[$`]/.test(file)) return null;
+  const full = resolvePath(ctx.cwd, file);
+  try {
+    const text = readFileSync(full, 'utf8');
+    if (text.includes('\0')) return null;
+    return checkShell(text, { ...ctx, cwd: path.dirname(full), fromScript: true }, depth + 1);
+  } catch {
+    return null;
+  }
+}
+
 function expandWriteTarget(text) {
   if (CURRENT_BRANCH_QUERY.test(text)) return text;
   if (!/[$`]/.test(text)) return text;
@@ -1163,6 +1208,8 @@ function checkGhApi(args, cmd, ctx) {
 function checkGh(args, cmd, ctx) {
   const secret = checkSecretArgs('gh', args);
   if (secret) return secret;
+  const leaked = secretExpansion([...args, ...(cmd.bodies ?? []), ...(cmd.inputs ?? [])].join('\n'));
+  if (leaked) return leaked;
   const positional = [];
   for (let i = 0; i < args.length && positional.length < 2; i += 1) {
     if (['-R', '--repo', '--hostname'].includes(args[i])) i += 1;
@@ -1292,9 +1339,12 @@ function checkHttp(name, args, cmd, ctx) {
   }
   const text = [...args, ...bodies].join('\n');
   method = (method || (hasBody ? 'POST' : 'GET')).toUpperCase();
+  const destinations = args.filter((arg) => /^https?:\/\//i.test(arg) || /github\.com/i.test(arg));
   if (!/api\.github\.com|uploads\.github\.com/i.test(text)) {
     const write = method !== 'GET' && method !== 'HEAD';
-    if (write && args.some((arg) => /[$`]/.test(arg) && !arg.startsWith('-'))) return uninspectableCommand(ctx);
+    if (write && !destinations.length && args.some((arg) => !arg.startsWith('-') && /^[$`]/.test(arg) && expandWriteTarget(arg) === null)) {
+      return uninspectableCommand(ctx);
+    }
     return null;
   }
   if (/graphql/.test(text)) {
@@ -1308,10 +1358,8 @@ function checkHttp(name, args, cmd, ctx) {
     return null;
   }
   if (method === 'GET' || method === 'HEAD') return null;
-  for (const arg of args) {
-    if (!/github\.com/i.test(arg) && !/[$`]/.test(arg)) continue;
-    const expanded = /github\.com|[$`]/i.test(arg) ? expandWriteTarget(arg) : arg;
-    if (expanded === null && /github\.com|git\/refs|protection|rulesets|pulls\//i.test(arg)) return uninspectableCommand(ctx);
+  for (const arg of destinations) {
+    const expanded = expandWriteTarget(arg);
     if (expanded === null) return uninspectableCommand(ctx);
     const reason = /github\.com/i.test(expanded) && checkApiWrite(expanded, text);
     if (reason) return reason;
@@ -1387,14 +1435,23 @@ function checkSecretArgs(name, args) {
 
 const SECRET_ENV = /(API_KEY|SECRET|TOKEN|PASSWORD|PRIVATE_KEY|CREDENTIALS?)/i;
 
+function secretExpansion(text) {
+  for (const m of String(text).matchAll(/\$\{?([A-Za-z_]\w*)(:?\+)?/g)) {
+    if (!m[2] && SECRET_ENV.test(m[1]) && /^[A-Z0-9_]+$/.test(m[1])) return REASONS.secret;
+  }
+  return null;
+}
+
 function checkEnvPrint(name, args) {
-  if (name === 'printenv') return !args.length || args.some((a) => SECRET_ENV.test(a)) ? REASONS.secret : null;
+  if (name === 'printenv') {
+    const names = args.filter((a) => a !== '--' && !a.startsWith('-'));
+    return !names.length || names.some((a) => SECRET_ENV.test(a)) ? REASONS.secret : null;
+  }
   if (name === 'env' && !args.some((a) => !a.startsWith('-') && !/^[A-Za-z_]\w*=/.test(a))) return REASONS.secret;
   if (name === 'echo' || name === 'printf') {
     for (const arg of args) {
-      for (const m of arg.matchAll(/\$\{?([A-Za-z_]\w*)(:?\+)?/g)) {
-        if (!m[2] && SECRET_ENV.test(m[1]) && /^[A-Z0-9_]+$/.test(m[1])) return REASONS.secret;
-      }
+      const leaked = secretExpansion(arg);
+      if (leaked) return leaked;
     }
   }
   return null;
@@ -1413,6 +1470,7 @@ function checkCode(code, ctx, depth) {
       if (SECRET_ENV.test(m[1] || m[2] || '')) return REASONS.secret;
     }
     if (/\b(?:os\.environ|process\.env)\b(?!\s*(?:\.|\[))/.test(joined)) return REASONS.secret;
+    if (/\b(?:os\.environ|process\.env)\.(?:copy|items|values|keys)\s*\(/.test(joined)) return REASONS.secret;
   }
   for (const m of joined.matchAll(/\b(?:os\.environ\.get|os\.getenv|getenv)\(\s*['"]([A-Za-z_]\w*)['"]/g)) {
     if (SECRET_ENV.test(m[1])) return REASONS.secret;
@@ -1435,8 +1493,8 @@ function checkCode(code, ctx, depth) {
         if (reason) return reason;
       }
     }
-    for (const m of text.matchAll(/\b(?:system|exec)\s+qw[(\/]([^)\/]+)[)\/]/g)) {
-      const reason = checkShell(m[1], { ...ctx }, depth + 1);
+    for (const m of text.matchAll(/\b(?:system|exec)\s+qw\s*(?:\(([^)]*)\)|\[([^\]]*)\]|\{([^}]*)\}|<([^>]*)>|\/([^\/]*)\/)/g)) {
+      const reason = checkShell(m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? '', { ...ctx }, depth + 1);
       if (reason) return reason;
     }
   }
@@ -1554,8 +1612,8 @@ function checkCommand(raw, cmd, ctx, depth) {
     }
   }
   if (!words.length) {
-    const rawName = commandName(raw.find((word) => !/^[A-Za-z_]\w*=/.test(word)) ?? '');
-    return rawName === 'env' || rawName === 'printenv' ? REASONS.secret : null;
+    const launched = raw.map((word) => commandName(word));
+    return launched.includes('env') || launched.includes('printenv') ? REASONS.secret : null;
   }
   const name = commandName(words[0]);
   const args = words.slice(1);
@@ -1569,12 +1627,17 @@ function checkCommand(raw, cmd, ctx, depth) {
   if (name === 'source' || name === '.') {
     const target = args.find((a) => !a.startsWith('-')) ?? '';
     if (/[$`]/.test(target) || target.startsWith('$(')) {
+      if (ctx.fromScript) return checkSecretArgs(name, args.slice(0, 1));
       const launched = checkLaunchedScript(target, ctx, depth, true);
       if (launched) return launched;
     }
     const written = ctx.written?.get(target) ?? ctx.written?.get(target.split('/').pop());
     if (written?.opaque) return uninspectableCommand(ctx);
     if (written?.text) return checkShell(written.text, { ...ctx }, depth + 1);
+    if (target) {
+      const launched = checkScriptFile(target, ctx, depth);
+      if (launched) return launched;
+    }
     return checkSecretArgs(name, args.slice(0, 1));
   }
   if (SHELLS.has(name)) {
@@ -1594,6 +1657,7 @@ function checkCommand(raw, cmd, ctx, depth) {
     const written = script && (ctx.written?.get(script) ?? ctx.written?.get(script.split('/').pop()));
     if (written?.opaque) return uninspectableCommand(ctx);
     if (written?.text) return checkShell(written.text, { ...ctx }, depth + 1);
+    if (script) return checkScriptFile(script, ctx, depth);
     return null;
   }
   if (INTERPRETERS.test(name)) {
@@ -1670,6 +1734,11 @@ function checkCommand(raw, cmd, ctx, depth) {
   if (ctx.aliases?.[name]) return checkShell([ctx.aliases[name], ...args].join(' '), { ...ctx }, depth + 1);
   if (['export', 'declare', 'typeset', 'set', 'unset', 'local', 'readonly'].includes(name)) return null;
 
+  if (raw[0]?.includes('/') || raw[0]?.startsWith('.')) {
+    const launched = checkScriptFile(raw[0], ctx, depth);
+    if (launched) return launched;
+  }
+
   const envReason = checkEnvPrint(name, args);
   if (envReason) return envReason;
 
@@ -1717,7 +1786,7 @@ export function checkShell(text, ctx = {}, depth = 0) {
   if (depth > 8) return 'Command nesting is too deep to inspect.';
   ctx.cwd ||= process.cwd();
   ctx.resolve ||= resolveBranch;
-  const { commands, nested } = parse(String(text).replace(/\$\{IFS[^}]*\}|\$IFS\b/g, ' '));
+  const { commands, nested } = parse(expandIfs(text));
   const saved = { line: ctx.line, outer: ctx.outer, current: ctx.current };
   if (ctx.line) ctx.outer = [...(ctx.outer ?? []), ...ctx.line.filter((c) => c !== ctx.current)];
   ctx.line = commands;

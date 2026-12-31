@@ -197,6 +197,37 @@ Bugbot reported three findings and the security reviewer reported one finding on
 | `git -C` plus `--git-dir=$(pwd)/.git` lost the tracked branch. | High | Not a defect on the current hook. After `checkout main`, the following `HEAD` push stays denied, including after `--git-dir=$(pwd)/.git` and `$PWD/.git`. |
 | `gh gist create`, `gh issue comment --body-file`, and non-GraphQL `gh api --input` could upload a credential file. | High | `gh` arguments are checked for credential files. GraphQL `--input` was already denied. Ordinary files and `.env.example` stay allowed. |
 
+## IFS alternate, dump, upload, and script remediation (2026-12-31)
+
+Bugbot reported seven findings and the security reviewer reported one finding on `d74651d`. Those comments were posted against `9714e0f`.
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| `${IFS:+main}` and `${IFS+main}` were replaced with a space, dropping `main`. | High | Those alternate expansions keep the alternate text. Other `${IFS...}` forms stay whitespace. |
+| `command env`, `sudo env`, and `exec env` still dumped the environment. | Medium | A wrapped bare `env` or `printenv` is denied after the wrapper is removed. |
+| `printenv -0` and `printenv --` still dumped the environment. | Medium | `printenv` is denied unless it names a non-secret variable. |
+| `os.environ.copy()`, `.items()`, and `.values()` bypassed the dump check. | Medium | Those environment copies are denied. |
+| Perl `qw` lists with `[]`, `{}`, or `<>` hid a blocked command. | Medium | Those `qw` delimiters are inspected. |
+| A curl write was denied when a header or body used a variable. | Medium | Only an unresolved destination URL is denied. A literal URL with a variable header or body stays allowed. |
+| `readNote` treated `maxTokens=128` and `PASSWORD_RESET=enabled` as credentials. | Medium | A note is refused only when the assignment name is a credential name. `FIREBASE_TOKEN=` is still refused. |
+| `bash script.sh` and `./script.sh` skipped an existing script file. | High | A readable shell script is inspected before it runs, including `source` and `.`. `scripts/setup-cloud-env.sh` stays allowed. |
+
+## Interpreter launch remediation (2026-12-31)
+
+Bugbot reported one finding on `9714e0f`.
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| An interpreter option value or subcommand hid the written script the interpreter actually runs. | High | The hook skips each interpreter's option values and `bun run` or `deno run`, then inspects the script. A later data file stays allowed. |
+
+## gh secret expansion remediation (2026-12-31)
+
+The security reviewer reported one finding on `9714e0f`.
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| `gh` could publish a secret environment expansion in a comment, gist, API field, or variable body. | High | `gh` arguments, stdin, and bodies are checked for the same secret expansions that `echo` already denies. An ordinary body variable stays allowed. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.
@@ -216,7 +247,7 @@ Bugbot reported three findings and the security reviewer reported one finding on
 
 - If an agent dies while holding a ticket, the ticket stays held until the owner closes the issue.
 - A commit pushed after review does not clear `agent:ready-for-owner`. Compare `reviewedSha` with the head commit before merging.
-- Hooks inspect command text and are a backstop. They do not see commands run from a script file named by path, or through MCP tools. Branch protection and withheld production credentials are the hard controls.
+- Hooks inspect command text and a readable shell script named by path. They do not see commands run through MCP tools. Branch protection and withheld production credentials are the hard controls.
 - A push destination or GraphQL query held in a shell variable is denied, because the hook cannot expand it.
 - The subagent check is a heuristic. Unusual phrasing can slip through or be denied by mistake.
 - Live `subagentStart` and `stop` invocation was not exercised, to avoid starting extra agents. Both are covered by simulated input.
