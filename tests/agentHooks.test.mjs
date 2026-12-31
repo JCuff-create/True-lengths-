@@ -598,6 +598,50 @@ test('substituted and xargs push destinations are checked', () => {
   assert.equal(shell('git push origin "$(git branch --show-current)"', 'main'), REASONS.pushMain);
 });
 
+test('indirect launches and unresolved expansions cannot hide protected writes', () => {
+  expectDenied([
+    'eval "$(echo git push origin main)"',
+    "eval \"$(printf '%s' 'git push origin main')\"",
+    'bash -c "$(echo git push origin main)"',
+    'source <(echo git push origin main)',
+    '. <(echo git push origin main)',
+    'awk \'BEGIN{system("git push origin main")}\'',
+    "sed -n '1e git push origin main' /dev/null",
+    'lua -e "os.execute(\'git push origin main\')"',
+  ], REASONS.pushMain);
+  expectDenied([
+    'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0=push git p origin main',
+    "GIT_CONFIG_PARAMETERS=\"'alias.p=push'\" git p origin main",
+  ], REASONS.gitOverride);
+  expectDenied([
+    'git push origin "$BRANCH"',
+    'git push origin "${BRANCH}"',
+    'git push origin HEAD:$DEST',
+  ], REASONS.pushMain);
+  expectDenied([
+    'gh api graphql -f query="$Q"',
+    'gh api graphql -f query="${Q}"',
+    'curl -d \'{"query":"$Q"}\' https://api.github.com/graphql',
+  ], REASONS.graphqlBody);
+  expectDenied([
+    `gh api --method PATCH ${repo}/git/refs/heads/$(printf main) -f sha=abc`,
+    'curl -X PATCH https://api.github.com/repos/o/r/git/refs/heads/$(printf main) -d \'{"sha":"abc"}\'',
+  ], REASONS.pushMain);
+  expectDenied(['eval "$CMD"', 'bash -c "$CMD"', 'source <(echo "$CMD")'], REASONS.unresolved);
+  expectAllowed([
+    'eval "$(echo git status)"',
+    'bash -c \'echo $HOME\'',
+    'bash -c \'git status\'',
+    'source ./script.sh',
+    'awk \'{print $1}\' file',
+    'sed -n 1p file',
+    'git push origin "$(git branch --show-current)"',
+    `gh api --method PATCH ${repo}/git/refs/heads/$(printf feature) -f sha=abc`,
+    'gh api graphql -f query=\'{ viewer { login } }\'',
+    'gh api graphql -f query=\'query($id: ID!) { node(id: $id) { id } }\'',
+  ]);
+});
+
 test('concurrent subagent starts cannot exceed the cap', async () => {
   const { maxSubagentsPerSession: cap } = JSON.parse(read('.cursor/workflow/limits.json'));
   const dir = mkdtempSync(join(scratch, 'caps-'));

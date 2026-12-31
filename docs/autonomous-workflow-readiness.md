@@ -85,6 +85,15 @@ Bugbot reported three findings on `d67e5d7`.
 | `xargs -I`, `-d`, `-0`, and `-a` could hide a push target. | Medium | Those options are applied before the push is checked. Unreadable input to a push is denied. |
 | `xargs git add` and `xargs git status` were blocked. | Medium | Unreadable `xargs` input is denied only for push, merge, and the other guarded commands. |
 
+## Indirect launch and expansion review remediation (2026-12-30)
+
+The security reviewer reported two findings on `d67e5d7`. Both still reproduced on `c631a14`.
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| Denied actions launched through `eval`, `source`, `awk`, `sed`, `lua`, or `GIT_CONFIG_*` aliases were not rechecked. | Medium | Literal substitutions passed to `eval`, `bash -c`, and `source` are expanded and checked. `awk`, `sed`, and `lua` command strings are inspected. `GIT_CONFIG_*` aliases are denied. |
+| Unresolved expansions still allowed protected writes. | Medium | A push destination or API path that is still a variable is denied. A GraphQL query supplied only as a shell variable is denied. `$(printf main)` in a ref path is expanded before the write is checked. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.
@@ -104,8 +113,8 @@ Bugbot reported three findings on `d67e5d7`.
 
 - If an agent dies while holding a ticket, the ticket stays held until the owner closes the issue.
 - A commit pushed after review does not clear `agent:ready-for-owner`. Compare `reviewedSha` with the head commit before merging.
-- Hooks inspect command text and are a backstop. They do not see commands run from inside scripts or through MCP tools. Branch protection and withheld production credentials are the hard controls.
-- A push destination held in a shell variable is checked as the current branch.
+- Hooks inspect command text and are a backstop. They do not see commands run from a script file named by path, or through MCP tools. Branch protection and withheld production credentials are the hard controls.
+- A push destination or GraphQL query held in a shell variable is denied, because the hook cannot expand it.
 - The subagent check is a heuristic. Unusual phrasing can slip through or be denied by mistake.
 - Live `subagentStart` and `stop` invocation was not exercised, to avoid starting extra agents. Both are covered by simulated input.
 

@@ -140,14 +140,14 @@ The decisions live in `.cursor/hooks/policy.mjs`. The three guard hooks fail clo
 
 | Hook | Denies | Allows |
 | --- | --- | --- |
-| `beforeShellExecution` | Merges, pushes to `main`, force pushes, writes to branch protection or rulesets, deploys, production Firestore changes, and access to credential files or tokens. This includes `git -C`, wrappers such as `sudo`, `npx -c`, `npm exec --call`, and `env -S`, `bash -c`, `$'...'` quoting, and command substitution. GraphQL bodies from files or stdin are read and checked, including substitutions, a later stdin redirect, and `env -C`. A body that cannot be inspected is denied. | Read-only git and GitHub inspection, including `git merge-base`, `GET` requests for branch protection, and read-only GraphQL queries, plus ordinary pushes to ticket branches. |
+| `beforeShellExecution` | Merges, pushes to `main`, force pushes, writes to branch protection or rulesets, deploys, production Firestore changes, and access to credential files or tokens. This includes `git -C`, wrappers such as `sudo`, `npx -c`, `npm exec --call`, and `env -S`, `bash -c`, `eval`, `source` of a process substitution, `awk`, `sed`, `lua`, `GIT_CONFIG_*` aliases, `$'...'` quoting, and command substitution. GraphQL bodies from files or stdin are read and checked, including substitutions, a later stdin redirect, and `env -C`. A body, push destination, or API path that cannot be inspected is denied. | Read-only git and GitHub inspection, including `git merge-base`, `GET` requests for branch protection, and read-only GraphQL queries, plus ordinary pushes to ticket branches. |
 | `beforeReadFile` | `.env` files, credential and service account JSON, key files such as `.pem`, `.local-backups/`, and any file containing a private key. | `.env.example` and other example files. |
 | `subagentStart` | `best-of-n-runner`, instructions to merge, deploy, push to `main`, force push, or change branch protection, and a fifth subagent in one session, including simultaneous starts. | Prohibitions such as "Do not merge" and questions about merge or deploy status. |
 | `stop` | Nothing. It never requests a follow-up. | Every stop. |
 
 Pass a GraphQL query inline, in a heredoc, or from an existing file that no earlier command on the same line modifies.
 
-Hooks inspect text. They cannot see inside scripts that a command runs, and the subagent check is a heuristic over natural language.
+Hooks inspect text. They cannot see inside a script file that `source` or a shell runs by path, and the subagent check is a heuristic over natural language. A push destination or GraphQL query held only in a shell variable is denied because the hook cannot expand it.
 
 ## Development environment
 

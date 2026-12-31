@@ -19,6 +19,7 @@ export const REASONS = {
   graphqlBody: 'This GraphQL request body cannot be inspected. Pass the query inline, in a heredoc, or from an existing file in a separate command.',
   pushTarget: 'This xargs input cannot be inspected, so the command it would run is blocked.',
   gitOverride: 'Git aliases and push overrides are blocked.',
+  unresolved: 'This command cannot be inspected because a shell expansion is unresolved.',
   subagent: "Subagents cannot merge, deploy, or change production without the owner's explicit approval.",
 };
 
@@ -284,7 +285,7 @@ const WRAPPERS = {
   xargs: ['-I', '-L', '-n', '-P', '-s', '-d', '-E', '-a'],
 };
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
-const INTERPRETERS = /^(node|nodejs|deno|bun|tsx|python[\d.]*|perl|ruby|php|osascript)$/;
+const INTERPRETERS = /^(node|nodejs|deno|bun|tsx|python[\d.]*|perl|ruby|php|lua[\d.]*|osascript)$/;
 const DATA_ONLY = new Set(['echo', 'printf', 'true', 'false', ':', 'for', 'select', 'case', 'in']);
 const METADATA_ONLY = new Set(['ls', 'stat', 'test', '[', '[[', 'touch', 'mkdir', 'rm', 'chmod', 'chown', 'du', 'file', 'which', 'realpath', 'dirname', 'basename', 'cd', 'pushd', 'find']);
 
@@ -543,6 +544,76 @@ function literalSubstitution(dest) {
   return unresolved ? null : out;
 }
 
+/** Expands literal echo and printf substitutions. Returns null when one cannot be decoded. */
+function expandCommandSubstitutions(text) {
+  let failed = false;
+  const out = String(text).replace(/\$\(([^)]*)\)|`([^`]*)`/g, (all) => {
+    const literal = literalSubstitution(all);
+    if (literal === null || literal === all) { failed = true; return all; }
+    return literal;
+  });
+  return failed ? null : out;
+}
+
+const CURRENT_BRANCH_QUERY = /^\$\((?:git\s+branch\s+--show-current|git\s+rev-parse\s+--abbrev-ref\s+HEAD)\)$|^`(?:git\s+branch\s+--show-current|git\s+rev-parse\s+--abbrev-ref\s+HEAD)`$/;
+
+/** Expands a write target, or returns null when a substitution or variable remains. */
+function expandWriteTarget(text) {
+  if (CURRENT_BRANCH_QUERY.test(text)) return text;
+  if (!/[$`]/.test(text)) return text;
+  const expanded = expandCommandSubstitutions(text);
+  if (expanded === null || /[$`]/.test(expanded)) return null;
+  return expanded;
+}
+
+const uninspectableCommand = (ctx) => (ctx.prose ? null : REASONS.unresolved);
+
+/** Checks a script that eval, a shell -c, or source will run after expansion. */
+function checkLaunchedScript(script, ctx, depth, denyVariables) {
+  const expanded = expandCommandSubstitutions(script);
+  if (expanded === null) return uninspectableCommand(ctx);
+  if (denyVariables && /[$`]/.test(expanded)) return uninspectableCommand(ctx);
+  if (!denyVariables && /(?:^|[;&|\n]|&&|\|\|)\s*(?:\$|`)/.test(expanded)) return uninspectableCommand(ctx);
+  return checkShell(expanded, { ...ctx }, depth + 1);
+}
+
+function gitConfigOverride(words) {
+  const keys = {};
+  for (const word of words) {
+    let m = /^GIT_CONFIG_KEY_(\d+)=([\s\S]*)$/.exec(word);
+    if (m) { keys[m[1]] ??= {}; keys[m[1]].key = m[2]; continue; }
+    m = /^GIT_CONFIG_VALUE_(\d+)=([\s\S]*)$/.exec(word);
+    if (m) { keys[m[1]] ??= {}; keys[m[1]].value = m[2]; continue; }
+    m = /^GIT_CONFIG_PARAMETERS=([\s\S]*)$/.exec(word);
+    if (m && /(?:^|[\s'])(?:alias\.|push\.default|remote\.[^\s']*\.(?:push|mirror))/i.test(m[1])) return REASONS.gitOverride;
+  }
+  for (const { key } of Object.values(keys)) {
+    if (/^(?:alias\.|push\.default$|remote\..*\.(?:push|mirror)$)/i.test(key || '')) return REASONS.gitOverride;
+  }
+  return null;
+}
+
+function checkSed(args, ctx, depth) {
+  for (const arg of args) {
+    for (const m of arg.matchAll(/(?:^|[;\n{}])\s*(?:\d+|\$|\/(?:\\.|[^/])*\/)?\s*e(?:\s+([\s\S]*))?/g)) {
+      const command = (m[1] ?? '').trim();
+      if (!command) return uninspectableCommand(ctx);
+      const reason = checkLaunchedScript(command, ctx, depth, true) || checkShell(command, { ...ctx }, depth + 1);
+      if (reason) return reason;
+    }
+    if (/(?:^|[;\n])\s*s(.).*\1.*\1[0-9gpiImM]*e/.test(arg) || /\b(?:git|gh|firebase|gcloud)\b/.test(arg) && /\be\b/.test(arg)) {
+      const reason = checkCode(arg, ctx, depth);
+      if (reason) return reason;
+      const at = arg.search(/\b(?:git|gh|firebase|gcloud)\b/);
+      if (at >= 0) {
+        const found = checkShell(arg.slice(at).replace(/\/[0-9gpiImMe]*$/, ''), { ...ctx }, depth + 1);
+        if (found) return found;
+      }
+    }
+  }
+  return checkCode(args.join('\n'), ctx, depth);
+}
+
 const refName = (ref) => ref.replace(/^(refs\/)?heads\//, '');
 const isProtected = (ref) => PROTECTED.has(refName(ref));
 // Git accepts unambiguous abbreviations of long options.
@@ -589,11 +660,12 @@ function checkPush(args, ctx) {
         continue;
       }
     }
-    if (dest === 'HEAD' || dest === '@' || /^[$`]/.test(dest)) {
+    if (dest === 'HEAD' || dest === '@' || CURRENT_BRANCH_QUERY.test(dest)) {
       const { branch, upstream } = current();
       if (isProtected(branch) || (colon < 0 && isProtected(upstream))) return REASONS.pushMain;
       continue;
     }
+    if (/[$`]/.test(dest)) return REASONS.pushMain;
     if (isProtected(dest)) return REASONS.pushMain;
   }
   return null;
@@ -782,9 +854,16 @@ function checkBodySource(file, cmd, ctx) {
 }
 
 /** Checks substitutions inside an inline body by reading the files they name. */
+function shellVariableOnly(value) {
+  return /^\$\{?[A-Za-z_]\w*\}?$/.test(value.trim());
+}
+
 function checkInlineBody(value, cmd, ctx) {
   const direct = checkGraphqlBody(value);
   if (direct) return direct;
+  if (shellVariableOnly(value) || /"query"\s*:\s*"\$\{?[A-Za-z_]/.test(value) || /(?:^|[\s=])query=\$\{?[A-Za-z_]/.test(value)) {
+    return uninspectable(ctx);
+  }
   for (const m of value.matchAll(/\$\(([\s\S]*?)\)|`([^`]*)`/g)) {
     const inner = m[1] ?? m[2];
     const { commands } = parse(inner);
@@ -868,7 +947,9 @@ function checkGhApi(args, cmd, ctx) {
   }
   method = (method || (hasBody ? 'POST' : 'GET')).toUpperCase();
   if (method === 'GET' || method === 'HEAD') return null;
-  return checkApiWrite(endpoint, body);
+  const expanded = expandWriteTarget(endpoint);
+  if (expanded === null) return uninspectableCommand(ctx);
+  return checkApiWrite(expanded, body);
 }
 
 function checkGh(args, cmd, ctx) {
@@ -976,7 +1057,11 @@ function checkHttp(name, args, cmd, ctx) {
   method = (method || (hasBody ? 'POST' : 'GET')).toUpperCase();
   if (method === 'GET' || method === 'HEAD') return null;
   for (const arg of args) {
-    const reason = /github\.com/.test(arg) && checkApiWrite(arg, text);
+    if (!/github\.com/.test(arg) && !/[$`]/.test(arg)) continue;
+    const expanded = /github\.com|[$`]/.test(arg) ? expandWriteTarget(arg) : arg;
+    if (expanded === null && /github\.com|git\/refs|protection|rulesets|pulls\//.test(arg)) return uninspectableCommand(ctx);
+    if (expanded === null) continue;
+    const reason = /github\.com/.test(expanded) && checkApiWrite(expanded, text);
     if (reason) return reason;
   }
   return null;
@@ -1121,6 +1206,8 @@ function applyXargs(opts, words, cmd, ctx) {
 
 function checkCommand(raw, cmd, ctx, depth) {
   for (const input of cmd.inputs) if (isSecretArg(input)) return REASONS.secret;
+  const configReason = gitConfigOverride(raw);
+  if (configReason) return configReason;
   const found = { calls: [], alternates: [] };
   const words = unwrap(raw, found);
   if (found.tooDeep) return 'Command nesting is too deep to inspect.';
@@ -1156,11 +1243,18 @@ function checkCommand(raw, cmd, ctx, depth) {
     ctx.branch = null;
     return null;
   }
-  if (name === 'eval' || name === 'watch') return checkShell(args.join(' '), ctx, depth + 1);
-  if (name === 'source' || name === '.') return checkSecretArgs(name, args.slice(0, 1));
+  if (name === 'eval' || name === 'watch') return checkLaunchedScript(args.join(' '), ctx, depth, true);
+  if (name === 'source' || name === '.') {
+    const target = args.find((a) => !a.startsWith('-')) ?? '';
+    if (/[$`]/.test(target) || target.startsWith('$(')) {
+      const launched = checkLaunchedScript(target, ctx, depth, true);
+      if (launched) return launched;
+    }
+    return checkSecretArgs(name, args.slice(0, 1));
+  }
   if (SHELLS.has(name)) {
     const flag = args.findIndex((a) => /^-[a-z]*c$/.test(a) || a === '--command');
-    if (flag >= 0) return checkShell(args[flag + 1] ?? '', { ...ctx }, depth + 1);
+    if (flag >= 0) return checkLaunchedScript(args[flag + 1] ?? '', ctx, depth, false);
     for (const body of cmd.bodies) {
       const reason = checkShell(body, { ...ctx }, depth + 1);
       if (reason) return reason;
@@ -1175,6 +1269,10 @@ function checkCommand(raw, cmd, ctx, depth) {
       }
     }
     return checkSecretArgs(name, args);
+  }
+  if (name === 'awk' || name === 'gawk' || name === 'sed') {
+    const launched = name === 'sed' ? checkSed(args, ctx, depth) : checkCode([...args, ...cmd.bodies].join('\n'), ctx, depth);
+    if (launched) return launched;
   }
   if (name === 'find' || name === 'fd') {
     const exec = args.findIndex((a) => ['-exec', '-execdir', '-ok', '-x', '--exec'].includes(a));
@@ -1208,7 +1306,7 @@ function checkCommand(raw, cmd, ctx, depth) {
   }
   if (/^git-/.test(name)) return checkGit([name.slice(4), ...args], ctx);
 
-  if (!DATA_ONLY.has(name) && !METADATA_ONLY.has(name) && !['grep', 'rg', 'ag', 'sed', 'awk', 'jq', 'man'].includes(name)) {
+  if (!DATA_ONLY.has(name) && !METADATA_ONLY.has(name) && !['grep', 'rg', 'ag', 'sed', 'awk', 'gawk', 'jq', 'man'].includes(name)) {
     // Unknown launchers such as `ssh host git push` or `docker exec c git push`.
     const inner = args.findIndex((a) => ['git', 'gh', 'firebase', 'gcloud'].includes(commandName(a)));
     if (inner >= 0) {
