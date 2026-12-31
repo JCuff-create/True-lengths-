@@ -108,21 +108,28 @@ function ansiString(text, start) {
 function parse(text) {
   const commands = [];
   const nested = [];
-  const fresh = () => ({ words: [], inputs: [], bodies: [], outputs: [], piped: null });
+  const fresh = () => ({ words: [], inputs: [], bodies: [], outputs: [], stdin: [], piped: null });
   let cmd = fresh();
   let word = null;
+  let quoted = false;
   let redirect = null;
   let heredocs = [];
 
   const endWord = () => {
     if (word === null) return;
-    if (redirect === 'in') cmd.inputs.push(word);
-    else if (redirect === 'heredoc') heredocs.push({ tag: word, cmd });
-    else if (redirect === 'herestring') cmd.bodies.push(word);
+    if (redirect === 'in') { cmd.inputs.push(word); cmd.stdin.push({ file: word }); }
+    else if (redirect === 'heredoc') {
+      // Reserve the stdin slot now. A later redirect on the same line replaces it.
+      const slot = { text: '', expand: !quoted };
+      cmd.stdin.push(slot);
+      heredocs.push({ tag: word, cmd, slot });
+    }
+    else if (redirect === 'herestring') { cmd.bodies.push(word); cmd.stdin.push({ text: word, expand: true }); }
     else if (redirect === 'out') cmd.outputs.push(word);
     else if (redirect !== 'dup') cmd.words.push(word);
     redirect = null;
     word = null;
+    quoted = false;
   };
   const endCmd = (pipe = false) => {
     endWord();
@@ -172,7 +179,7 @@ function parse(text) {
   for (let i = 0; i < text.length;) {
     const c = text[i];
     if (c === '\\') {
-      if (text[i + 1] !== '\n') word = (word ?? '') + (text[i + 1] ?? '');
+      if (text[i + 1] !== '\n') { word = (word ?? '') + (text[i + 1] ?? ''); quoted = true; }
       i += 2;
     } else if (c === '$' && text[i + 1] === '$') {
       // `$$` is the shell's process ID, so a quote after it is an ordinary quote.
@@ -181,16 +188,20 @@ function parse(text) {
     } else if (c === '$' && text[i + 1] === "'") {
       const { value, end } = ansiString(text, i + 2);
       word = (word ?? '') + value;
+      quoted = true;
       i = end;
     } else if (c === '$' && text[i + 1] === '"') {
+      quoted = true;
       i += 1;
     } else if (c === "'") {
       const j = text.indexOf("'", i + 1);
       const end = j < 0 ? text.length : j;
       word = (word ?? '') + text.slice(i + 1, end);
+      quoted = true;
       i = end + 1;
     } else if (c === '"') {
       word ??= '';
+      quoted = true;
       i += 1;
       while (i < text.length && text[i] !== '"') {
         if (text[i] === '\\' && i + 1 < text.length) {
@@ -212,7 +223,7 @@ function parse(text) {
     } else if (c === '\n') {
       endCmd();
       i += 1;
-      for (const { tag, cmd: owner } of heredocs) {
+      for (const { tag, cmd: owner, slot } of heredocs) {
         const lines = [];
         while (i < text.length) {
           let j = text.indexOf('\n', i);
@@ -222,7 +233,9 @@ function parse(text) {
           if (line.replace(/^\t+/, '') === tag) break;
           lines.push(line);
         }
-        owner.bodies.push(lines.join('\n'));
+        const body = lines.join('\n');
+        owner.bodies.push(body);
+        slot.text = body;
       }
       heredocs = [];
     } else if (c === '<' && text[i + 1] === '(') {
@@ -235,7 +248,7 @@ function parse(text) {
       endWord();
       if (text[i + 1] === '(') { i += 1; continue; }
       if (text.startsWith('<<<', i)) { redirect = 'herestring'; i += 3; }
-      else if (text.startsWith('<<', i)) { redirect = 'heredoc'; i += text[i + 2] === '-' ? 3 : 2; }
+      else if (text.startsWith('<<', i)) { redirect = 'heredoc'; quoted = false; i += text[i + 2] === '-' ? 3 : 2; }
       else {
         redirect = c === '<' ? 'in' : 'out';
         i += 1;
@@ -320,11 +333,13 @@ function unwrapEnv(words, start, found) {
       const eq = arg.indexOf('=');
       const flag = eq < 0 ? arg : arg.slice(0, eq);
       if (abbrev(flag, '--split-string', 3)) splice(eq < 0 ? 2 : 1, eq < 0 ? words[i + 1] ?? '' : arg.slice(eq + 1));
-      else i += eq < 0 && ['--unset', '--chdir', '--argv0'].some((full) => abbrev(flag, full, 3)) ? 2 : 1;
+      else if (abbrev(flag, '--chdir', 3)) { found.chdir = eq < 0 ? words[i + 1] ?? '' : arg.slice(eq + 1); i += eq < 0 ? 2 : 1; }
+      else i += eq < 0 && ['--unset', '--argv0'].some((full) => abbrev(flag, full, 3)) ? 2 : 1;
       continue;
     }
     const m = /^-[^-uCaPS]*([uCaPS])([\s\S]*)$/.exec(arg);
     if (m?.[1] === 'S') splice(m[2] ? 1 : 2, m[2] || (words[i + 1] ?? ''));
+    else if (m?.[1] === 'C') { found.chdir = m[2] || (words[i + 1] ?? ''); i += m[2] ? 1 : 2; }
     else i += m && !m[2] ? 2 : 1;
   }
   return i;
@@ -444,8 +459,15 @@ function unwrap(input, found = { calls: [], alternates: [] }) {
     if (name === 'env' || name === 'genv') { i = unwrapEnv(words, i + 1, found); continue; }
     if (!Object.hasOwn(WRAPPERS, name)) break;
     if (name === 'command' && /^-[vV]$/.test(words[i + 1] || '')) return ['which'];
+    if (name === 'xargs') found.xargs = true;
     i += 1;
-    while (words[i]?.startsWith('-')) i += WRAPPERS[name].includes(words[i]) ? 2 : 1;
+    while (words[i]?.startsWith('-')) {
+      const opt = words[i];
+      if ((name === 'sudo' || name === 'doas') && (opt === '-D' || opt === '--chdir' || opt.startsWith('--chdir='))) {
+        found.chdir = opt.startsWith('--chdir=') ? opt.slice(8) : words[i + 1] ?? '';
+      } else if (name === 'sudo' && /^-D.+/.test(opt)) found.chdir = opt.slice(2);
+      i += WRAPPERS[name].includes(opt) ? 2 : 1;
+    }
   }
   return words.slice(i);
 }
@@ -466,6 +488,19 @@ export function resolveBranch(cwd) {
   if (!branch) return { branch: '', upstream: '' };
   const upstream = gitOut(cwd, ['config', '--get', `branch.${branch}.merge`]);
   return { branch, upstream };
+}
+
+/** Expands echo and printf substitutions in a push destination, or returns null. */
+function literalSubstitution(dest) {
+  let unresolved = false;
+  const out = dest.replace(/\$\(([^)]*)\)|`([^`]*)`/g, (all, a, b) => {
+    const inner = (a ?? b).trim();
+    if (/^git\s+(?:branch\s+--show-current|rev-parse\s+--abbrev-ref\s+HEAD)\s*$/.test(inner)) return all;
+    const m = /^(?:\/\S+\/)?(?:printf|echo)(?:\s+-[neE]+)*\s+([\s\S]+)$/.exec(inner);
+    if (!m || /[$`]/.test(m[1])) { unresolved = true; return ''; }
+    return m[1].replace(/^(['"])([\s\S]*)\1$/, '$2');
+  });
+  return unresolved ? null : out;
 }
 
 const refName = (ref) => ref.replace(/^(refs\/)?heads\//, '');
@@ -505,6 +540,15 @@ function checkPush(args, ctx) {
     if (spec === ':' || spec.includes('*')) return REASONS.pushAll;
     const colon = spec.lastIndexOf(':');
     const dest = colon >= 0 ? spec.slice(colon + 1) || spec.slice(0, colon) : spec;
+    if (/\$\(|`/.test(dest)) {
+      const literal = literalSubstitution(dest);
+      if (literal === null) return REASONS.pushMain;
+      if (literal !== dest) {
+        if (literal.startsWith('+')) return REASONS.force;
+        if (isProtected(literal)) return REASONS.pushMain;
+        continue;
+      }
+    }
     if (dest === 'HEAD' || dest === '@' || /^[$`]/.test(dest)) {
       const { branch, upstream } = current();
       if (isProtected(branch) || (colon < 0 && isProtected(upstream))) return REASONS.pushMain;
@@ -631,6 +675,7 @@ function mayRewrite(file, cmd, ctx) {
 function readBodyFile(file, cmd, ctx) {
   if (!file) return { reason: uninspectable(ctx) };
   if (isSecretPath(file)) return { reason: REASONS.secret };
+  if (ctx.cwdUnknown && !path.isAbsolute(file)) return { reason: uninspectable(ctx) };
   const full = resolvePath(ctx.cwd, file);
   if (/[$`*?[]/.test(file.replace(/^\$\{?HOME\}?(?=\/)/, '')) || mayRewrite(file, cmd, ctx)) return { reason: uninspectable(ctx) };
   try {
@@ -670,8 +715,15 @@ function producerOutput(producer, cmd, ctx) {
 }
 
 function stdinBody(source, cmd, ctx) {
-  if (source.bodies.length) return { text: source.bodies.join('\n') };
-  if (source.inputs.length) return readBodyFile(source.inputs.at(-1), cmd, ctx);
+  const last = source.stdin?.at(-1);
+  if (last?.file) return readBodyFile(last.file, cmd, ctx);
+  if (last && 'text' in last) {
+    if (last.expand) {
+      const reason = checkInlineBody(last.text, cmd, ctx);
+      if (reason) return { reason };
+    }
+    return { text: last.text };
+  }
   if (source.piped) return producerOutput(source.piped, cmd, ctx);
   return { reason: uninspectable(ctx) };
 }
@@ -684,20 +736,32 @@ function checkBodySource(file, cmd, ctx) {
   return checkBody(STDIN_PATHS.test(file) ? stdinBody(cmd, cmd, ctx) : readBodyFile(file, cmd, ctx));
 }
 
-/** Checks `$(cat file)` and similar substitutions inside an inline body. */
+/** Checks substitutions inside an inline body by reading the files they name. */
 function checkInlineBody(value, cmd, ctx) {
   const direct = checkGraphqlBody(value);
   if (direct) return direct;
-  for (const m of value.matchAll(/\$\(([\s\S]*)\)|`([^`]*)`/g)) {
+  for (const m of value.matchAll(/\$\(([\s\S]*?)\)|`([^`]*)`/g)) {
     const inner = m[1] ?? m[2];
     const { commands } = parse(inner);
     if (!commands.length) continue;
-    const first = commandName(commands[0].words[0] ?? '');
-    // Only substitutions that read a body from a file or stdin are resolved here.
-    if (first && first !== 'cat') continue;
     if (commands.length > 1) return uninspectable(ctx);
-    const reason = checkBody(producerOutput(commands[0], cmd, ctx));
-    if (reason) return reason;
+    const command = commands[0];
+    const name = commandName(command.words[0] ?? '');
+    if (!name || name === 'cat' || name === 'echo' || name === 'printf') {
+      const reason = checkBody(producerOutput(command, cmd, ctx));
+      if (reason) return reason;
+      continue;
+    }
+    const files = [...command.words.slice(1), ...(command.inputs ?? [])].filter((w) => w && w !== '--' && !w.startsWith('-') && !/^[a-z]+:\/\//i.test(w));
+    let saw = false;
+    for (const file of files) {
+      const full = resolvePath(ctx.cwd, file);
+      try { if (!statSync(full).isFile()) continue; } catch { continue; }
+      saw = true;
+      const reason = checkBody(readBodyFile(file, cmd, ctx));
+      if (reason) return reason;
+    }
+    if (!saw) return uninspectable(ctx);
   }
   return null;
 }
@@ -978,6 +1042,15 @@ function checkCommand(raw, cmd, ctx, depth) {
   const found = { calls: [], alternates: [] };
   const words = unwrap(raw, found);
   if (found.tooDeep) return 'Command nesting is too deep to inspect.';
+  if (found.chdir !== undefined) {
+    if (!found.chdir || /[$`]/.test(found.chdir)) ctx = { ...ctx, cwdUnknown: true, branch: null };
+    else ctx = { ...ctx, cwd: resolvePath(ctx.cwd, found.chdir), branch: null };
+  }
+  if (found.xargs && ['git', 'gh', 'firebase', 'firebase-tools', 'gcloud', 'curl', 'wget', 'http', 'https', 'xh'].includes(commandName(words[0] ?? ''))) {
+    const extra = stdinBody(cmd, cmd, ctx);
+    if (!('text' in extra)) return extra.reason ?? REASONS.pushMain;
+    words.push(...extra.text.trim().split(/\s+/).filter(Boolean));
+  }
   for (const { call, scriptShell } of found.calls) {
     const reason = checkShell(call, { ...ctx }, depth + 1)
       || (INTERPRETERS.test(commandName(scriptShell)) ? checkCode(call, ctx, depth) : null);

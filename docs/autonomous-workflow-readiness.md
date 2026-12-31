@@ -63,6 +63,18 @@ Bugbot and the security reviewer reported seven findings on `dc06e07`.
 | Concurrent subagent starts could exceed the cap. | Low | Each start claims its own exclusively created slot file. |
 | A rollback retry misread its own unconfirmed write. | Low | The rollback records which lock it released, and the retry recognizes that record. |
 
+## Follow-up review remediation (2026-12-30)
+
+Bugbot and the security reviewer reported five more findings on `d6322e7`.
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| Substitutions other than `cat` skipped GraphQL body inspection. | High | The hook reads files named by the substitution and denies a substitution it cannot resolve. |
+| Unquoted heredocs and here-strings skipped command substitution. | High | Expanding stdin text is checked the same way as an inline body. |
+| A later `< file` redirect was ignored when a heredoc or here-string was present. | High | The last stdin redirection wins, matching the shell. |
+| `env -C` left relative GraphQL body paths unchanged. | Medium | `env -C`, `env --chdir`, and `sudo -D` update the directory used to read the body. |
+| Push destinations from `printf`, `echo`, or `xargs` were treated as the current branch. | Medium | Literal substitutions are expanded, and `xargs` appends its input before the push is checked. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.

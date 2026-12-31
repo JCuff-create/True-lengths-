@@ -530,6 +530,61 @@ test('GraphQL bodies read from files or stdin are inspected', () => {
   assert.equal(checkSubagentTask('Explain what `gh api graphql --input query.json` does'), null);
 });
 
+test('GraphQL substitutions, later stdin redirects, and chdir are inspected', () => {
+  const dir = mkdtempSync(join(scratch, 'gql2-'));
+  const put = (file, text) => writeFileSync(join(dir, file), text);
+  const mutation = JSON.stringify({ query: 'mutation { mergePullRequest(input: {}) { clientMutationId } }' });
+  put('merge.json', mutation);
+  put('merge.gql', 'mutation { mergePullRequest(input: {}) { clientMutationId } }');
+  put('read.json', JSON.stringify({ query: '{ viewer { login } }' }));
+  put('read.gql', '{ viewer { login } }');
+  mkdirSync(join(dir, 'sub'));
+  put('body.json', JSON.stringify({ query: '{ viewer { login } }' }));
+  put('sub/body.json', mutation);
+  const run = (command) => checkShell(command, { cwd: dir, resolve: () => ({ branch: 'feature', upstream: '' }) });
+  const expect = (cases, reason) => { for (const c of cases) assert.equal(run(c), reason, c); };
+  const url = 'https://api.github.com/graphql';
+  expect([
+    'gh api graphql -f query="$(head merge.gql)"',
+    'gh api graphql -f query="$(jq -r .query merge.json)"',
+    `curl -d "$(sed -n 1p merge.json)" ${url}`,
+    'gh api graphql --input - <<EOF\n{"query":"$(cat merge.gql)"}\nEOF',
+    'gh api graphql --input - <<< "$(cat merge.json)"',
+    `curl -d @- ${url} <<EOF\n{"query":"$(head merge.gql)"}\nEOF`,
+    "gh api graphql --input - <<'EOF' < merge.json\n{\"query\":\"{ viewer { login } }\"}\nEOF",
+    "gh api graphql --input - <<< '{\"query\":\"{ viewer { login } }\"}' < merge.json",
+    `curl -d @- ${url} <<< '{"query":"{ viewer { login } }"}' < merge.json`,
+    'env -C sub gh api graphql --input body.json',
+    'env --chdir=sub gh api graphql --input body.json',
+    'env -Csub curl -d @body.json https://api.github.com/graphql',
+    'sudo -D sub gh api graphql --input body.json',
+  ], REASONS.prMerge);
+  expect([
+    'gh api graphql -f query="$(head read.gql)"',
+    "gh api graphql --input - <<'EOF'\n{\"query\":\"{ viewer { login } }\"}\nEOF",
+    'gh api graphql --input - < read.json',
+    'env -C . gh api graphql --input read.json',
+  ], null);
+});
+
+test('substituted and xargs push destinations are checked', () => {
+  expectDenied([
+    'git push origin HEAD:$(printf main)',
+    'git push origin $(echo main)',
+    'git push origin `printf main`',
+    'echo HEAD:main | xargs git push origin',
+    'printf HEAD:main | xargs git push origin',
+    'xargs git push origin <<< HEAD:main',
+  ], REASONS.pushMain);
+  expectAllowed([
+    'git push origin HEAD:$(printf feature)',
+    'git push origin "$(git branch --show-current)"',
+    'echo HEAD:feature | xargs git push origin',
+    'find . -name "*.js" | xargs grep foo',
+  ]);
+  assert.equal(shell('git push origin "$(git branch --show-current)"', 'main'), REASONS.pushMain);
+});
+
 test('concurrent subagent starts cannot exceed the cap', async () => {
   const { maxSubagentsPerSession: cap } = JSON.parse(read('.cursor/workflow/limits.json'));
   const dir = mkdtempSync(join(scratch, 'caps-'));
