@@ -309,6 +309,7 @@ function interpreterLaunch(name, args) {
       continue;
     }
     if (arg.startsWith('-') && arg !== '-') continue;
+    if (program) break;
     script = arg;
     break;
   }
@@ -1160,6 +1161,8 @@ function checkGhApi(args, cmd, ctx) {
 }
 
 function checkGh(args, cmd, ctx) {
+  const secret = checkSecretArgs('gh', args);
+  if (secret) return secret;
   const positional = [];
   for (let i = 0; i < args.length && positional.length < 2; i += 1) {
     if (['-R', '--repo', '--hostname'].includes(args[i])) i += 1;
@@ -1624,9 +1627,17 @@ function checkCommand(raw, cmd, ctx, depth) {
         if (redirected) return redirected;
       }
     }
-    for (const arg of args) {
-      const written = inspectWritten(arg);
-      if (written) return written;
+    const scriptWritten = inspectWritten(launched.script);
+    if (scriptWritten) return scriptWritten;
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = args[i];
+      if (arg === '-r' || arg === '--require' || arg === '--import' || arg === '--loader') {
+        const loaded = inspectWritten(args[i + 1]);
+        if (loaded) return loaded;
+      } else if (/^-r.+/.test(arg) || /^--(?:require|import|loader)=/.test(arg)) {
+        const loaded = inspectWritten(arg.replace(/^(?:-r|--(?:require|import|loader)=)/, ''));
+        if (loaded) return loaded;
+      }
     }
     return checkSecretArgs(name, args);
   }
@@ -1740,6 +1751,27 @@ export function checkShell(text, ctx = {}, depth = 0) {
         if (producer === 'tee' && cmd.piped) {
           const got = producerOutput(cmd.piped, cmd, ctx);
           return 'text' in got ? { text: got.text } : { opaque: true };
+        }
+        if (producer === 'cat') {
+          const files = args.filter((a) => a !== '--' && !a.startsWith('-'));
+          if (files.some((file) => file !== '-')) {
+            const parts = [];
+            for (const file of files) {
+              if (file === '-') {
+                const text = (cmd.bodies ?? []).join('\n');
+                if (!cmd.bodies?.length || /[$`]/.test(text)) return { opaque: true };
+                parts.push(text);
+                continue;
+              }
+              const written = ctx.written.get(file) ?? ctx.written.get(file.split('/').pop());
+              if (written?.text) { parts.push(written.text); continue; }
+              if (written?.opaque) return { opaque: true };
+              const got = readBodyFile(file, cmd, ctx);
+              if (!('text' in got)) return { opaque: true };
+              parts.push(got.text);
+            }
+            return { text: parts.join('') };
+          }
         }
         if (cmd.bodies?.length) {
           const text = cmd.bodies.join('\n');

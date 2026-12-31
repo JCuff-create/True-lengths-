@@ -186,6 +186,17 @@ The security reviewer reported five findings on `64192ce`. Those comments were p
 | Ruby `%x{}`, Perl `qw()`, and Lua long-bracket strings hid a blocked command. | Medium | Those execute literals are inspected the same way as quoted interpreter commands. |
 | Bare environment dumps and other credential names were allowed. | Medium | Bare `printenv`, `env`, `export -p`, and `declare -x` are denied. Interpreter `getenv` reads and a full environment print are denied. Workflow notes refuse any credential-like assignment name. |
 
+## Cat, interpreter data, and gh upload remediation (2026-12-31)
+
+Bugbot reported three findings and the security reviewer reported one finding on `f6da28a`. Those comments were posted against `d74651d`.
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| A same-line redirect made a later interpreter data file uninspectable. | Medium | Only the launched script, stdin program, and code-loading options are inspected. A data file passed after the script stays allowed. |
+| `cat file` with a heredoc recorded the heredoc instead of the file. | High | When `cat` has file operands, the recorded output is those files. A later interpreter run checks that text. |
+| `git -C` plus `--git-dir=$(pwd)/.git` lost the tracked branch. | High | Not a defect on the current hook. After `checkout main`, the following `HEAD` push stays denied, including after `--git-dir=$(pwd)/.git` and `$PWD/.git`. |
+| `gh gist create`, `gh issue comment --body-file`, and non-GraphQL `gh api --input` could upload a credential file. | High | `gh` arguments are checked for credential files. GraphQL `--input` was already denied. Ordinary files and `.env.example` stay allowed. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.
