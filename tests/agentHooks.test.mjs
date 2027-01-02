@@ -1134,6 +1134,13 @@ test('variable curl URLs and subshell assignments stay inspectable', () => {
   assert.equal(checkShell('s=safe.sh\nbash "$s"', feature), null);
   assert.equal(checkShell('{ s=danger.sh; }\nbash "$s"', feature), REASONS.pushMain);
   assert.equal(checkShell('s=safe.sh\n{ s=danger.sh; }\nbash "$s"', feature), REASONS.pushMain);
+  assert.equal(checkShell('s=danger.sh\n( case x in x) s=safe.sh ;; esac )\nbash "$s"', feature), REASONS.pushMain);
+  assert.equal(checkShell('s=safe.sh\n( case x in x) s=danger.sh ;; esac )\nbash "$s"', feature), null);
+  assert.equal(checkShell('s=danger.sh\n( case x in (x) s=safe.sh ;; esac )\nbash "$s"', feature), REASONS.pushMain);
+  const main = { cwd: caller, resolve: () => ({ branch: 'main', upstream: '' }) };
+  assert.equal(checkShell('( case x in x) git checkout agent/issue-7-demo ;; esac ); git push origin HEAD', main), REASONS.pushMain);
+  assert.equal(checkShell('( case x in x) cd /tmp ;; esac ); git push origin HEAD', main), REASONS.pushMain);
+  assert.equal(checkShell('( git checkout agent/issue-7-demo ); git push origin HEAD', main), REASONS.pushMain);
 });
 
 test('approved labels and spaced secret paths stay blocked', () => {
@@ -1151,10 +1158,20 @@ test('approved labels and spaced secret paths stay blocked', () => {
   assert.equal(checkShell(`cat "${join(caller, 'notes.txt')}"`, feature), null);
   assert.equal(checkShell('gh api graphql -f query=\'mutation { addLabelsToLabelable(input: {labelableId: "x", labelIds: ["approved"]}) { clientMutationId } }\'', feature), REASONS.approve);
   assert.equal(checkShell('gh api graphql -f query=\'mutation { updateIssue(input: {id: "x", labelIds: ["approved"]}) { clientMutationId } }\'', feature), REASONS.approve);
+  assert.equal(checkShell('gh api graphql -f query=\'mutation { addLabelsToLabelable(input: {labelableId: "x", labelIds: ["LA_kwDOABCDEF"]}) { clientMutationId } }\'', feature), REASONS.approve);
+  assert.equal(checkShell('gh api graphql -f query=\'mutation { updateIssue(input: {id: "x", labelIds: ["LA_kwDOABCDEF"]}) { clientMutationId } }\'', feature), REASONS.approve);
   assert.equal(checkShell('curl -X POST https://api.github.com/repos/synthetic/repo/issues/7/labels -d \'{"labels":["approved"]}\'', feature), REASONS.approve);
   assert.equal(checkShell('gh api graphql -f query=\'{ viewer { login } }\'', feature), null);
+  assert.equal(checkShell('gh api graphql -f query=\'mutation { addLabelsToLabelable(input: {labelableId: "x", labelIds: ["documentation"]}) { clientMutationId } }\'', feature), null);
+  assert.equal(checkShell('gh api graphql -f query=\'mutation { updateIssue(input: {id: "x", title: "hello"}) { clientMutationId } }\'', feature), null);
   assert.equal(checkShell('gh issue edit 7 --add-label documentation', feature), null);
+  assert.equal(checkShell('gh issue comment 7 --body "please review the service account docs"', feature), null);
+  assert.equal(checkShell('gh issue comment 7 --body "rotate the adminsdk key later"', feature), null);
   assert.equal(checkShell('curl -X POST https://api.github.com/repos/synthetic/repo/issues/7/labels -d \'{"labels":["documentation"]}\'', feature), null);
+  assert.equal(checkShell('curl -X POST --url https://api.github.com/repos/synthetic/repo/issues/7/comments -d \'{"body":"hello"}\'', feature), null);
+  assert.equal(checkShell('curl -X POST --url https://api.github.com/graphql -d \'{"query":"{ viewer { login } }"}\'', feature), null);
+  assert.equal(checkShell('curl -X POST --url https://api.github.com/repos/synthetic/repo/pulls/1/merge', feature), REASONS.prMerge);
+  assert.equal(checkShell('curl -X PUT --url https://api.github.com/repos/synthetic/repo/branches/main/protection', feature), REASONS.protection);
 });
 
 test('concurrent subagent starts cannot exceed the cap', async () => {

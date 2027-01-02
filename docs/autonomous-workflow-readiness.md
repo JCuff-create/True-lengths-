@@ -286,6 +286,17 @@ The security reviewer reported two findings on `4863f76` that the hook can close
 | A quoted credential path with a space skipped the secret check. | High | A path with a space is classified the same way as an unquoted path. |
 | Hook scripts live in the agent-writable workspace. | High | Not closed in this change. File-edit tools are not hooked, so a replaced hook script can print allow. Branch protection and withheld credentials remain the hard controls. |
 
+## Case, URL, prose, and label remediation (2027-01-01)
+
+A later review reported remaining gaps on `988fa82`.
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| A `case` pattern's `)` closed the tracked subshell, so a later assignment, `cd`, or branch change updated the caller. | High | Pattern `)` stays inside the current subshell. A later `HEAD` push still uses the caller branch. |
+| A write whose `--url` value was a literal GitHub URL was denied as uninspectable. | Medium | A fully written `--url` destination is inspected like a positional URL. Allowed GitHub writes stay allowed. |
+| Dropping the whitespace check treated comment prose as a secret path. | Medium | A spaced argument is a secret path only when it has a separator or is a credential filename. |
+| GraphQL label writes were denied only when the body contained `approved`. | Medium | `addLabelsToLabelable` and `updateIssue` label writes are denied when the label is `approved` or the label ID is opaque. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.

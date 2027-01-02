@@ -113,6 +113,9 @@ function parse(text) {
   const commands = [];
   const nested = [];
   let subshell = 0;
+  let caseDepth = 0;
+  let caseMode = '';
+  const CASE_LEAD = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', '}', 'time', 'coproc']);
   const fresh = () => ({ words: [], inputs: [], bodies: [], outputs: [], outputAppend: [], stdin: [], piped: null, append: false, subshell });
   let cmd = fresh();
   let word = null;
@@ -120,6 +123,21 @@ function parse(text) {
   let redirect = null;
   let heredocs = [];
 
+  const noteCaseWord = (value) => {
+    const lead = cmd.words.slice(0, -1);
+    const atCommand = lead.every((part) => CASE_LEAD.has(part));
+    if (atCommand && value === 'case') {
+      caseDepth += 1;
+      caseMode = 'header';
+      return;
+    }
+    if (atCommand && value === 'esac' && caseDepth) {
+      caseDepth -= 1;
+      caseMode = caseDepth ? 'body' : '';
+      return;
+    }
+    if (caseMode === 'header' && value === 'in') caseMode = 'pattern';
+  };
   const endWord = () => {
     if (word === null) return;
     if (redirect === 'in') { cmd.inputs.push(word); cmd.stdin.push({ file: word }); }
@@ -131,7 +149,10 @@ function parse(text) {
     }
     else if (redirect === 'herestring') { cmd.bodies.push(word); cmd.stdin.push({ text: word, expand: true }); }
     else if (redirect === 'out') { cmd.outputs.push(word); cmd.outputAppend.push(cmd.append); cmd.append = false; }
-    else if (redirect !== 'dup') cmd.words.push(word);
+    else if (redirect !== 'dup') {
+      cmd.words.push(word);
+      noteCaseWord(word);
+    }
     redirect = null;
     word = null;
     quoted = false;
@@ -267,9 +288,16 @@ function parse(text) {
       i += 1;
     } else if (c === '(' || c === ')') {
       endCmd();
-      subshell = c === '(' ? subshell + 1 : Math.max(0, subshell - 1);
+      // `case` patterns end with `)`, including the optional `(pattern)` form.
+      if (caseMode === 'pattern') {
+        if (c === ')') caseMode = 'body';
+      } else subshell = c === '(' ? subshell + 1 : Math.max(0, subshell - 1);
       cmd.subshell = subshell;
       i += 1;
+    } else if (c === ';' && (text[i + 1] === ';' || text[i + 1] === '&')) {
+      endCmd();
+      if (caseDepth && caseMode === 'body') caseMode = 'pattern';
+      i += text[i + 1] === ';' && text[i + 2] === '&' ? 3 : 2;
     } else if (';&|'.includes(c)) {
       if (text[i + 1] === c && (c === '|' || c === '&')) { endCmd(); i += 2; continue; }
       endCmd(c === '|');
@@ -1168,12 +1196,33 @@ function checkApiWrite(endpoint, body) {
   return null;
 }
 
+function readableLabelName(value) {
+  return /^[A-Za-z][A-Za-z0-9._-]*$/.test(value) && !/^(?:LA_|MDU6)/i.test(value) && value.length < 40;
+}
+
+function checkGraphqlLabels(body) {
+  const adds = /\baddLabelsToLabelable\b/i.test(body);
+  const updates = /\bupdateIssue\b/i.test(body) && /\blabelIds\b/i.test(body);
+  if (!adds && !updates) return null;
+  if (/\bapproved\b/i.test(body)) return REASONS.approve;
+  const chunks = [...body.matchAll(/labelIds\s*[:=]\s*\[([^\]]*)\]/gi)].map((match) => match[1]);
+  if (!chunks.length) return REASONS.approve;
+  for (const chunk of chunks) {
+    if (/[$`]/.test(chunk)) return REASONS.approve;
+    const values = [...chunk.matchAll(/["']([^"']*)["']/g)].map((match) => match[1]);
+    if (!values.length) return REASONS.approve;
+    for (const value of values) {
+      if (!readableLabelName(value) || /^approved$/i.test(value)) return REASONS.approve;
+    }
+  }
+  return null;
+}
+
 function checkGraphql(body) {
   if (GQL_PROTECTION.test(body)) return REASONS.protection;
   if (GQL_MERGE.test(body)) return REASONS.prMerge;
   if (/\b(updateRef|deleteRef|createCommitOnBranch|updateRefs)\b/.test(body)) return REASONS.pushMain;
-  if (/\b(addLabelsToLabelable|updateIssue)\b/.test(body) && /\bapproved\b/.test(body)) return REASONS.approve;
-  return null;
+  return checkGraphqlLabels(body);
 }
 
 /** Checks a request body as written and after the decoding that curl and JSON apply. */
@@ -1547,7 +1596,7 @@ function checkHttp(name, args, cmd, ctx) {
         const expanded = /[$`]/.test(flagged) ? expandWriteTarget(flagged) : flagged;
         if (expanded === null || /[$`]/.test(expanded)) return uninspectableCommand(ctx);
         const host = /^[a-z][a-z0-9+.-]*:\/\/([^/]*)/i.exec(expanded)?.[1];
-        if (host === undefined || /[$`]/.test(host) || /github\.com/i.test(expanded)) return uninspectableCommand(ctx);
+        if (host === undefined || /[$`]/.test(host)) return uninspectableCommand(ctx);
         if (arg === '--url') i += 1;
         continue;
       }
@@ -1681,9 +1730,20 @@ function isSecretArg(arg) {
   } else if (/^[A-Za-z_][\w.-]*=/.test(value)) value = value.slice(value.indexOf('=') + 1);
   value = value.replace(/^[@<]+/, '');
   if (!value) return false;
+  // Prose can mention credential names. A spaced value is a path only with a separator or a credential filename.
+  if (/\s/.test(value) && !/[\\/]/.test(value) && !isSecretFilename(value)) return false;
   // Treat `item.key` style property paths as data unless they look like key files.
   if (/\.key$/i.test(value) && !value.includes('/') && !/(priv|server|client|tls|ssl|api|secret|sign|service|ssh|auth|cert)/i.test(value)) return false;
   return isSecretPath(value);
+}
+
+function isSecretFilename(value) {
+  const base = String(value).toLowerCase();
+  if (base.startsWith('.env')) return !/^\.env\.(example|sample|template)$/.test(base);
+  if (/\.(pem|key|p12|pfx|jks|keystore|ppk)$/.test(base)) return true;
+  if (/^\.(netrc|git-credentials|pgpass)$/.test(base) || base === 'credentials' || base === '.npmrc') return true;
+  if (/credentials?([._ -][^/]*)?\.json$/.test(base) || /adminsdk.*\.json$/.test(base)) return true;
+  return /service[._ -]?account.*\.json$/.test(base);
 }
 
 /** File operands of a grep-like command, without its search pattern. */
