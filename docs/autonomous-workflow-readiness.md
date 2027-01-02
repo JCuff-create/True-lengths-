@@ -284,7 +284,7 @@ The security reviewer reported two findings on `4863f76` that the hook can close
 | --- | --- | --- |
 | GraphQL and a labels API write could add `approved`. | Medium | Those writes are denied when they add `approved`. |
 | A quoted credential path with a space skipped the secret check. | High | A path with a space is classified the same way as an unquoted path. |
-| Hook scripts live in the agent-writable workspace. | High | Not closed in this change. File-edit tools are not hooked, so a replaced hook script can print allow. Branch protection and withheld credentials remain the hard controls. |
+| Hook scripts live in the agent-writable workspace. | High | `preToolUse` denies writes to the hook files, and the shell hook denies shell writes to those paths. Branch protection and withheld credentials remain the hard controls if a hook is bypassed. |
 
 ## Case, URL, prose, and label remediation (2027-01-01)
 
@@ -316,6 +316,23 @@ The security reviewer reported two Medium findings on `988fa82` that `33c2264` d
 | A readable curl config made a documentation label write fail closed. | Medium | The config file is read as a label source. A documentation label stays allowed, and a config that adds `approved` is denied. |
 | REST `gh api --input` skipped a labels file on `33c2264`. | Medium | Already closed in `ea64e34`. Rechecked: the file body is read before the write is allowed. |
 
+## Renamed binaries, encoded launches, and label writes (2027-01-02)
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| A copied or symlinked `git` binary skipped the push check. | High | A launched path is classified by its real path, or as git when the binary contains the git identity strings. |
+| `process['env']`, `Reflect.get(process, 'env')`, and Perl `$ENV{NAME}` skipped the secret check. | High | Those reads of a secret environment variable are denied. |
+| `git commit`, `git tag`, and `git notes` could read a secret file with `-F` or `--file`. | High | Those file operands are checked as secret paths. `git push --tags` does not update a branch and stays allowed. |
+| Absolute-path `execFile`, `spawn`, and `subprocess` launches skipped inspection. | High | Those list launches are reconstructed and checked. |
+| An unresolved `git`, `gh`, or `firebase` verb was treated as unknown and allowed. | High | A simple expansion is resolved. Any other expansion is denied. |
+| An issue `PATCH` could set the `approved` label. | Medium | A labels body on the issue or pull resource is checked. An unresolved `--add-label` is denied. |
+| A URL-safe base64 payload skipped decoding. | High | URL-safe payloads are decoded and checked. |
+| A harmless literal decode disabled the opaque encoded-launch denial. | High | Each launcher call is checked on its own. A non-literal payload in that call is denied. |
+| A launched disk script could hide a non-literal encoded payload. | High | The launched script is denied when a launcher call decodes a payload that is not a literal. |
+| A labels substitution stopped at a parenthesis inside the command. | High | The substitution is read through the matching parenthesis. A body that is not one simple producer is denied. |
+| A curl config `@file` reference was not followed. | High | The referenced file is read before a labels or GraphQL write is allowed. |
+| Hook scripts could be replaced from the workspace. | High | `preToolUse` and the shell hook deny writes to the guard hook files. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.
@@ -335,7 +352,7 @@ The security reviewer reported two Medium findings on `988fa82` that `33c2264` d
 
 - If an agent dies while holding a ticket, the ticket stays held until the owner closes the issue.
 - A commit pushed after review does not clear `agent:ready-for-owner`. Compare `reviewedSha` with the head commit before merging.
-- Hooks inspect command text and a readable shell script named by path. They do not see commands run through MCP tools or file edits. The hook scripts themselves live in the workspace. Branch protection and withheld production credentials are the hard controls.
+- Hooks inspect command text and a readable shell script named by path. They do not see commands run through MCP tools. `preToolUse` is configured to deny file-edit writes to the guard hook files, and the shell hook denies shell writes to those paths. This session reloaded the shell policy and denied a live shell write. It did not reload the new `preToolUse` event, so a live file-edit denial was not observed here. Branch protection and withheld production credentials remain the hard controls.
 - A push destination or GraphQL query held in a shell variable is denied, because the hook cannot expand it.
 - The subagent check is a heuristic. Unusual phrasing can slip through or be denied by mistake.
 - Live `subagentStart` and `stop` invocation was not exercised, to avoid starting extra agents. Both are covered by simulated input.

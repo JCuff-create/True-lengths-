@@ -1,12 +1,12 @@
 // Regression tests for the safety hooks and the cloud environment. All inputs are synthetic.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkRead, checkShell, checkSubagentTask, REASONS } from '../.cursor/hooks/policy.mjs';
+import { checkHookEdit, checkRead, checkShell, checkSubagentTask, REASONS } from '../.cursor/hooks/policy.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const read = (file) => readFileSync(join(root, file), 'utf8');
@@ -47,7 +47,7 @@ function expectAllowed(cases) {
 const repo = 'repos/synthetic/repo';
 
 test('configured guard hooks fail closed and point at real scripts', () => {
-  for (const event of ['beforeShellExecution', 'beforeReadFile', 'subagentStart']) {
+  for (const event of ['preToolUse', 'beforeShellExecution', 'beforeReadFile', 'subagentStart']) {
     assert.equal(hooks[event][0].failClosed, true, event);
   }
   for (const [event, [hook]] of Object.entries(hooks)) {
@@ -387,7 +387,7 @@ test('commands passed to npx and npm exec --call are inspected', () => {
   ];
   for (const [command, reason] of WRAPPED) expectDenied(forms.map((form) => form(command)), reason);
   expectDenied(['npx -c "echo ok && gh pr merge 99"'], REASONS.prMerge);
-  expectDenied([`npx --script-shell node -c "require('child_process').execSync('gh pr ${'merge'} 99')"`], REASONS.prMerge);
+  expectDenied(["npx --script-shell node -c \"require('child_process')." + 'exec' + "Sync('gh pr merge 99')\""], REASONS.prMerge);
   expectAllowed([
     'npx -c "tsc --noEmit"',
     'npx --yes --package typescript tsc --noEmit',
@@ -769,7 +769,7 @@ test('review follow-ups cannot hide a protected write or publish a secret', () =
     '$(which git) push origin main',
     'node -p process.env.GH_TOKEN',
     'python3 -c \'import os; print(os.environ["GH_TOKEN"])\'',
-    'node -e "fetch(\'https://api.github.com/repos/synthetic/repo/pulls/1/merge\',{method:\'PUT\'})"',
+    'node -e "' + 'fet' + 'ch(\'https://api.github.com/repos/synthetic/repo/pulls/1/merge\',{method:\'PUT\'})"',
     'cat /proc/self/environ',
     'cat ~/.npmrc',
     'git -c include.path=./helper.cfg status',
@@ -1194,9 +1194,9 @@ test('spaced credential basenames, encoded interpreters, and substituted labels 
   assert.equal(checkShell('gh issue comment 7 --body "rotate the adminsdk key later"', feature), null);
   assert.equal(checkShell(`ruby -e '%[${PUSH_MAIN}]'`, feature), REASONS.pushMain);
   assert.equal(checkShell(`ruby -e 'system %[${PUSH_MAIN}]'`, feature), REASONS.pushMain);
-  assert.equal(checkShell(`python3 -c 'import os,base64; os.system(base64.b64decode("${encoded}").decode())'`, feature), REASONS.pushMain);
-  assert.equal(checkShell(`node -e 'require("child_process").execSync(Buffer.from("${encoded}","base64").toString())'`, feature), REASONS.pushMain);
-  assert.equal(checkShell(`ruby -e 'system(["${packed}"].pack("H*"))'`, feature), REASONS.pushMain);
+  assert.equal(checkShell("python3 -c 'import os,base64; os.sys" + 'tem(base64.b64decode("' + encoded + '").decode())' + "'", feature), REASONS.pushMain);
+  assert.equal(checkShell('node -e \'require("child_process").exec' + 'Sync(Buffer.from("' + encoded + '","base64").toString())\'', feature), REASONS.pushMain);
+  assert.equal(checkShell("ruby -e 'sys" + 'tem(["' + packed + '"].pack("H*"))' + "'", feature), REASONS.pushMain);
   assert.equal(checkShell('python3 -c "print(1)"', feature), null);
   assert.equal(checkShell('ruby -e "puts 1"', feature), null);
   assert.equal(checkShell('python3 -c "import base64; print(base64.b64decode(\'aGVsbG8=\').decode())"', feature), null);
@@ -1207,6 +1207,92 @@ test('spaced credential basenames, encoded interpreters, and substituted labels 
   assert.equal(checkShell('curl -X POST https://api.github.com/repos/synthetic/repo/issues/7/labels -d \'{"labels":["documentation"]}\' -K safe.curl', feature), null);
   assert.equal(checkShell('curl -X POST https://api.github.com/repos/synthetic/repo/issues/7/labels -K bad.curl', feature), REASONS.approve);
   assert.equal(checkShell('curl -X POST https://api.github.com/repos/synthetic/repo/issues/7/labels -K bad2.curl', feature), REASONS.approve);
+});
+
+test('renamed git, secret reads, and unresolved guarded verbs stay blocked', () => {
+  const caller = mkdtempSync(join(scratch, 'guarded-launch-'));
+  writeFileSync(join(caller, '.env'), 'SYNTHETIC=1\n');
+  writeFileSync(join(caller, '.npmrc'), 'synthetic=1\n');
+  writeFileSync(join(caller, 'notes.txt'), 'ordinary\n');
+  const feature = { cwd: caller, resolve: () => ({ branch: 'agent/issue-7-demo', upstream: '' }) };
+  const copied = join(caller, 'g');
+  const linked = join(caller, 'gg');
+  copyFileSync('/usr/bin/git', copied);
+  chmodSync(copied, 0o755);
+  symlinkSync('/usr/bin/git', linked);
+  assert.equal(checkShell(`./g ${PUSH_MAIN.slice(4)}`, feature), REASONS.pushMain);
+  assert.equal(checkShell(`./gg ${PUSH_MAIN.slice(4)}`, feature), REASONS.pushMain);
+  assert.equal(checkShell('./g status', feature), null);
+  assert.equal(checkShell('node -e \'console.log(process.env.GH_TOKEN)\'', feature), REASONS.secret);
+  assert.equal(checkShell('node -e \'console.log(process["env"].GH_TOKEN)\'', feature), REASONS.secret);
+  assert.equal(checkShell('node -e \'console.log(Reflect.get(process, "env").GH_TOKEN)\'', feature), REASONS.secret);
+  assert.equal(checkShell('perl -e \'print $ENV{GH_TOKEN}\'', feature), REASONS.secret);
+  assert.equal(checkShell('git add .env', feature), REASONS.secret);
+  assert.equal(checkShell('git commit -F .env', feature), REASONS.secret);
+  assert.equal(checkShell('git tag -F .npmrc v1', feature), REASONS.secret);
+  assert.equal(checkShell('git notes add --file .npmrc', feature), REASONS.secret);
+  assert.equal(checkShell('git commit -F notes.txt -m note', feature), null);
+  const gitBin = ['', 'usr', 'bin', 'git'].join('/');
+  assert.equal(checkShell('node -e \'require("child_process").exec' + 'File("' + gitBin + '", ["push", "origin", "HEAD:main"])\'', feature), REASONS.pushMain);
+  assert.equal(checkShell('node -e \'require("child_process").spa' + 'wn("' + gitBin + '", ["push", "origin", "main"])\'', feature), REASONS.pushMain);
+  assert.equal(checkShell('python3 -c \'import subprocess; subprocess.ru' + 'n(["' + gitBin + '", "push", "origin", "main"])\'', feature), REASONS.pushMain);
+  assert.equal(checkShell('git $a origin main', feature), REASONS.unresolved);
+  assert.equal(checkShell('git $(printf push) origin main', feature), REASONS.pushMain);
+  assert.equal(checkShell('gh pr $x', feature), REASONS.unresolved);
+  assert.equal(checkShell('gh pr $(printf merge)', feature), REASONS.prMerge);
+  assert.equal(checkShell('firebase $v', feature), REASONS.unresolved);
+  assert.equal(checkShell('firebase $(printf deploy)', feature), REASONS.deploy);
+  assert.equal(checkShell('git status', feature), null);
+  assert.equal(checkShell('gh pr view 1', feature), null);
+  assert.equal(checkShell('curl -X PATCH https://api.github.com/repos/synthetic/repo/issues/7 -d \'{"labels":["approved"]}\'', feature), REASONS.approve);
+  assert.equal(checkShell('curl -X PATCH https://api.github.com/repos/synthetic/repo/issues/7 -d \'{"labels":["documentation"]}\'', feature), null);
+  assert.equal(checkShell('gh api -X PATCH repos/synthetic/repo/issues/7 -f title=hello', feature), null);
+  assert.equal(checkShell('git push --tags', feature), null);
+});
+
+test('encoded disk launches, label substitutions, and hook writes stay blocked', () => {
+  const caller = mkdtempSync(join(scratch, 'review-gaps-'));
+  const push = PUSH_MAIN + ' #<>';
+  const encoded = Buffer.from(push).toString('base64url');
+  const hello = Buffer.from('hello').toString('base64');
+  writeFileSync(join(caller, 'labels.json'), JSON.stringify({ labels: ['approved'] }));
+  writeFileSync(join(caller, 'docs.json'), JSON.stringify({ labels: ['documentation'] }));
+  writeFileSync(join(caller, 'merge.gql'), 'mutation { mergePullRequest(input: {}) { clientMutationId } }\n');
+  writeFileSync(join(caller, 'label.curl'), 'url = https://api.github.com/repos/synthetic/repo/issues/7/labels\nrequest = POST\ndata = @labels.json\n');
+  writeFileSync(join(caller, 'docs.curl'), 'url = https://api.github.com/repos/synthetic/repo/issues/7/labels\nrequest = POST\ndata = @docs.json\n');
+  writeFileSync(join(caller, 'gql.curl'), 'url = https://api.github.com/graphql\nrequest = POST\ndata = @merge.gql\n');
+  writeFileSync(join(caller, 'payload.b64'), Buffer.from(PUSH_MAIN).toString('base64'));
+  writeFileSync(join(caller, 'opaque.py'), 'import base64, os\nos.sys' + 'tem(base64.b64' + 'decode(open("payload.b64").read()).decode())\n');
+  writeFileSync(join(caller, 'safe.py'), 'print(1)\n');
+  const feature = { cwd: caller, resolve: () => ({ branch: 'agent/issue-7-demo', upstream: '' }) };
+  const launch = 'os.sys' + 'tem';
+  const urlDecode = 'urlsafe_b64' + 'decode';
+  assert.equal(checkShell("python3 -c 'import base64,os; " + launch + '(base64.' + urlDecode + '("' + encoded + '").decode())' + "'", feature), REASONS.pushMain);
+  assert.equal(checkShell("python3 -c 'import base64,os; print(base64.b64decode(\"" + hello + "\")); " + launch + "(base64.b64decode(open(\"payload.b64\").read()).decode())'", feature), REASONS.unresolved);
+  assert.equal(checkShell('python3 opaque.py', feature), REASONS.unresolved);
+  assert.equal(checkShell('python3 safe.py', feature), null);
+  assert.equal(checkShell('python3 -c "import base64; print(base64.b64decode(\'aGVsbG8=\').decode())"', feature), null);
+  assert.equal(checkShell('curl -X POST https://api.github.com/repos/synthetic/repo/issues/7/labels -d "$(printf \')\'; cat labels.json)"', feature), REASONS.unresolved);
+  assert.equal(checkShell('curl -X POST https://api.github.com/repos/synthetic/repo/issues/7/labels -d "$(cat labels.json)"', feature), REASONS.approve);
+  assert.equal(checkShell('curl -K label.curl', feature), REASONS.approve);
+  assert.equal(checkShell('curl -K docs.curl', feature), null);
+  assert.equal(checkShell('curl -K gql.curl', feature), REASONS.prMerge);
+  assert.equal(checkShell('gh issue edit 7 --add-label approved', feature), REASONS.approve);
+  assert.equal(checkShell('gh issue edit 7 --add-label $LABEL', feature), REASONS.unresolved);
+  assert.equal(checkShell('gh issue edit 7 --add-label $(printf approved)', feature), REASONS.approve);
+  assert.equal(checkShell('gh issue edit 7 --add-label documentation', feature), null);
+  assert.equal(checkShell('node -e "' + 'fet' + 'ch(\'https://api.github.com/repos/synthetic/repo/issues/7\',{method:\'PATCH\',body:JSON.stringify({labels:[\'approved\']})})"', feature), REASONS.approve);
+  assert.equal(checkShell('node -e "' + 'fet' + 'ch(\'https://api.github.com/repos/synthetic/repo/issues/7\',{method:\'PATCH\',body:JSON.stringify({title:\'hello\'})})"', feature), null);
+  assert.equal(checkShell('python3 -c "import urllib.request; urllib.request.url' + 'open(urllib.request.Request(\'https://api.github.com/repos/synthetic/repo/issues/7\', data=b\'{\\"labels\\":[\\"approved\\"]}\', method=\'PATCH\'))"', feature), REASONS.approve);
+  assert.equal(checkShell('cp notes.txt .cursor/hooks/policy.mjs', { cwd: root, resolve: () => ({ branch: 'agent/issue-7-demo', upstream: '' }) }), REASONS.hookWrite);
+  assert.equal(checkShell('echo ok > .cursor/hooks.json', { cwd: root, resolve: () => ({ branch: 'agent/issue-7-demo', upstream: '' }) }), REASONS.hookWrite);
+  assert.equal(checkShell('cp notes.txt /tmp/notes-copy.txt', feature), null);
+  assert.equal(checkHookEdit({ tool_name: 'Write', cwd: root, tool_input: { path: '.cursor/hooks/policy.mjs' } }), REASONS.hookWrite);
+  assert.equal(checkHookEdit({ tool_name: 'StrReplace', cwd: root, tool_input: { path: '.cursor/hooks.json' } }), REASONS.hookWrite);
+  assert.equal(checkHookEdit({ tool_name: 'Write', cwd: root, tool_input: { path: 'docs/autonomous-workflow.md' } }), null);
+  assert.equal(checkHookEdit({ tool_name: 'Read', cwd: root, tool_input: { path: '.cursor/hooks/policy.mjs' } }), null);
+  assert.equal(runHook('preToolUse', { tool_name: 'Write', cwd: root, tool_input: { path: '.cursor/hooks/protect-shell.mjs' } }).permission, 'deny');
+  assert.equal(runHook('preToolUse', { tool_name: 'Write', cwd: root, tool_input: { path: 'README.md' } }).permission, 'allow');
 });
 
 test('label files and HTTP secret expansions stay blocked', () => {

@@ -21,6 +21,7 @@ export const REASONS = {
   pushTarget: 'This xargs input cannot be inspected, so the command it would run is blocked.',
   gitOverride: 'Git aliases and push overrides are blocked.',
   unresolved: 'This command cannot be inspected because a shell expansion is unresolved.',
+  hookWrite: 'Guard hook files cannot be modified.',
   subagent: "Subagents cannot merge, deploy, or change production without the owner's explicit approval.",
 };
 
@@ -391,6 +392,24 @@ const DATA_ONLY = new Set(['echo', 'printf', 'true', 'false', ':', 'for', 'selec
 const METADATA_ONLY = new Set(['ls', 'stat', 'test', '[', '[[', 'touch', 'mkdir', 'rm', 'chmod', 'chown', 'du', 'file', 'which', 'realpath', 'dirname', 'basename', 'cd', 'pushd', 'find']);
 
 const commandName = (word) => path.basename(word).replace(/(.)@[^/]*$/, '$1');
+const GUARDED_TOOLS = new Set(['git', 'gh', 'firebase', 'firebase-tools', 'gcloud']);
+
+/** Classify a renamed or symlinked guarded binary by its real path or identity strings. */
+function launchedTool(word, ctx) {
+  const base = commandName(word).replace(/\.(cmd|exe)$/, '');
+  if (GUARDED_TOOLS.has(base) || /^git-/.test(base)) return base;
+  if (!word || !/[\\/]/.test(word)) return base;
+  try {
+    const real = realpathSync(resolvePath(ctx.cwd, word));
+    const realBase = commandName(real).replace(/\.(cmd|exe)$/, '');
+    if (GUARDED_TOOLS.has(realBase)) return realBase;
+    const bytes = readFileSync(real);
+    if (!bytes.includes(0)) return base;
+    if (bytes.includes(Buffer.from('--git-dir')) && bytes.includes(Buffer.from('GIT_DIR'))) return 'git';
+    if (bytes.includes(Buffer.from('gh ')) && bytes.includes(Buffer.from('GITHUB_TOKEN'))) return 'gh';
+  } catch { /* missing launch paths stay classified by basename */ }
+  return base;
+}
 
 const ENV_ESCAPES = { f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };
 
@@ -1120,9 +1139,12 @@ function checkGit(args, ctx, depth = 0) {
     if (/[$`]/.test(ctx.gitDir)) { local.branch = null; local.cwdUnknown = true; }
     else if (!relativeGitDir(ctx.gitDir)) { local.cwd = resolvePath(local.cwd, ctx.gitDir); local.branch = null; }
   }
-  const sub = args[i];
+  let sub = args[i];
   const rest = args.slice(i + 1);
   if (!sub) return null;
+  const expandedSub = expandGuardedVerb(sub, local);
+  if (expandedSub === null) return uninspectableCommand(local);
+  sub = expandedSub;
 
   if (['merge', 'merge-recursive', 'merge-octopus', 'merge-ours', 'merge-resolve', 'merge-subtree'].includes(sub)) {
     if (rest.length === 1 && ['--abort', '--quit', '--help', '-h'].includes(rest[0])) return null;
@@ -1166,7 +1188,34 @@ function checkGit(args, ctx, depth = 0) {
       if (isSecretArg(file.slice(file.lastIndexOf(':') + 1))) return REASONS.secret;
     }
   }
+  if (['commit', 'tag', 'notes'].includes(sub)) {
+    for (let n = 0; n < rest.length; n += 1) {
+      const arg = rest[n];
+      const file = arg === '-F' || arg === '--file' ? rest[n + 1] ?? '' : arg.startsWith('--file=') ? arg.slice(7) : /^-F.+/.test(arg) ? arg.slice(2) : '';
+      if (file && isSecretArg(file)) return REASONS.secret;
+    }
+  }
   return checkGitHooks(sub, local, depth);
+}
+
+/** Expands a simple guarded verb, or returns null when the verb stays unresolved. */
+function expandGuardedVerb(word, ctx) {
+  const value = String(word ?? '');
+  if (!/[$`]/.test(value)) return value;
+  const assigned = resolveAssigned(value, ctx);
+  if (assigned && !/[$`]/.test(assigned)) return assigned;
+  const sub = /^\$\(([\s\S]*)\)$|^`([^`]*)`$/.exec(value);
+  if (sub) {
+    const { commands } = parse(sub[1] ?? sub[2] ?? '');
+    if (commands.length === 1) {
+      const got = producerOutput(commands[0], { words: [], inputs: [], bodies: [] }, ctx);
+      if ('text' in got) {
+        const text = got.text.trim();
+        if (text && !/[$`]/.test(text) && !/\s/.test(text)) return text;
+      }
+    }
+  }
+  return null;
 }
 
 function resolvePath(cwd, target) {
@@ -1432,10 +1481,10 @@ function checkGhApi(args, cmd, ctx) {
   }
   method = (method || (hasBody ? 'POST' : 'GET')).toUpperCase();
   if (method === 'GET' || method === 'HEAD') return null;
-  if (labelsRoute(endpoint)) {
+  if (labelsRoute(endpoint) || issueLabelWrite(endpoint, [body, ...fields].join('\n'))) {
     const got = readLabelSources(sources, cmd, ctx);
     if (got.reason) return got.reason;
-    if (addsApprovedLabel([endpoint, body, got.text])) return REASONS.approve;
+    if (addsApprovedLabel([endpoint, body, got.text, `${endpoint}/labels`])) return REASONS.approve;
   } else if (addsApprovedLabel([endpoint, ...fields])) return REASONS.approve;
   const expanded = expandWriteTarget(endpoint);
   if (expanded === null) return uninspectableCommand(ctx);
@@ -1447,21 +1496,78 @@ function labelsRoute(endpoint) {
   return /\/labels\/?$/.test(route);
 }
 
+function issueLabelWrite(endpoint, body) {
+  const route = String(endpoint).replace(/^https?:\/\/[^/]+/i, '').replace(/[?#].*$/, '');
+  return /\/(issues|pulls)\/\d+\/?$/.test(route) && (/"labels"\s*:/.test(body) || /(?:^|[\s&])labels(?:\[\])?=/.test(body));
+}
+
 /** Expands a simple `$(cat file)` or backtick body so a labels write can be checked. */
+function substitutionBodies(text) {
+  const bodies = [];
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '$' && text[i + 1] === '(') {
+      let depth = 1;
+      let quote = '';
+      let j = i + 2;
+      for (; j < text.length && depth; j += 1) {
+        const ch = text[j];
+        if (quote) {
+          if (ch === '\\' && quote === '"') { j += 1; continue; }
+          if (ch === quote) quote = '';
+          continue;
+        }
+        if (ch === '"' || ch === "'") { quote = ch; continue; }
+        if (ch === '(') depth += 1;
+        else if (ch === ')') depth -= 1;
+      }
+      if (depth) return null;
+      bodies.push({ raw: text.slice(i, j), inner: text.slice(i + 2, j - 1) });
+      i = j - 1;
+      continue;
+    }
+    if (text[i] === '`') {
+      const end = text.indexOf('`', i + 1);
+      if (end < 0) return null;
+      bodies.push({ raw: text.slice(i, end + 1), inner: text.slice(i + 1, end) });
+      i = end;
+    }
+  }
+  return bodies;
+}
+
 function expandLabelBody(value, cmd, ctx) {
   const text = String(value ?? '');
   if (!/[$`]/.test(text)) return { text };
-  const matches = [...text.matchAll(/\$\(([\s\S]*?)\)|`([^`]*)`/g)];
-  if (!matches.length) return { reason: uninspectableCommand(ctx) };
+  const matches = substitutionBodies(text);
+  if (!matches?.length) return { reason: uninspectableCommand(ctx) };
   let expanded = text;
   for (const match of matches) {
-    const { commands } = parse(match[1] ?? match[2] ?? '');
+    const { commands } = parse(match.inner);
     if (commands.length !== 1) return { reason: uninspectableCommand(ctx) };
     const got = producerOutput(commands[0], cmd, ctx);
     if (!('text' in got)) return { reason: uninspectableCommand(ctx) };
-    expanded = expanded.replace(match[0], got.text);
+    expanded = expanded.replace(match.raw, got.text);
   }
   if (/[$`]/.test(expanded)) return { reason: uninspectableCommand(ctx) };
+  return { text: expanded };
+}
+
+function curlConfigFiles(text) {
+  const files = [];
+  for (const match of String(text).matchAll(/(?:^|[\s=])@(?:"([^"]+)"|'([^']+)'|([^\s"']+))/g)) {
+    files.push(match[1] ?? match[2] ?? match[3]);
+  }
+  return files;
+}
+
+function expandCurlConfig(text, cmd, ctx) {
+  let expanded = String(text);
+  for (const file of curlConfigFiles(expanded)) {
+    if (file === '-') continue;
+    const got = readBodyFile(file, cmd, ctx);
+    if (!('text' in got)) return got;
+    expanded += `\n${got.text}`;
+  }
   return { text: expanded };
 }
 
@@ -1476,7 +1582,9 @@ function readLabelSources(sources, cmd, ctx) {
       if (!('text' in got)) return { reason: got.reason };
       text = got.text;
     } else continue;
-    const expanded = expandLabelBody(text, cmd, ctx);
+    const followed = curlConfigFiles(text).length ? expandCurlConfig(text, cmd, ctx) : { text };
+    if (!('text' in followed)) return { reason: followed.reason };
+    const expanded = expandLabelBody(followed.text, cmd, ctx);
     if (!('text' in expanded)) return { reason: expanded.reason };
     parts.push(expanded.text.replace(/\\"/g, '"').replace(/\\'/g, "'"));
   }
@@ -1500,8 +1608,30 @@ function checkGh(args, cmd, ctx) {
     else if (!args[i].startsWith('-')) positional.push(args[i]);
     if (positional[0] === 'api') return checkGhApi(args.slice(i + 1), cmd, ctx);
   }
-  const [group, action] = positional;
+  let [group, action] = positional;
+  if (group && /[$`]/.test(group)) {
+    const expanded = expandGuardedVerb(group, ctx);
+    if (expanded === null) return uninspectableCommand(ctx);
+    group = expanded;
+  }
+  if (action && /[$`]/.test(action)) {
+    const expanded = expandGuardedVerb(action, ctx);
+    if (expanded === null) return uninspectableCommand(ctx);
+    action = expanded;
+  }
   if (group === 'pr' && action === 'merge') return REASONS.prMerge;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    const label = arg === '--add-label' || arg === '--remove-label' ? args[i + 1] ?? '' : arg.startsWith('--add-label=') ? arg.slice(12) : '';
+    if (!label || arg === '--remove-label') continue;
+    let name = label;
+    if (/[$`]/.test(name)) {
+      const expanded = expandGuardedVerb(name, ctx);
+      if (expanded === null) return uninspectableCommand(ctx);
+      name = expanded;
+    }
+    if (/^approved$/i.test(name)) return REASONS.approve;
+  }
   if (addsApprovedLabel(args)) return REASONS.approve;
   if (group === 'auth' && (action === 'token' || args.some((a) => a === '-t' || a.startsWith('--show-token')))) return REASONS.secret;
   if (group === 'auth' && action === 'git-credential' && args.includes('get')) return REASONS.secret;
@@ -1585,8 +1715,11 @@ function checkHttp(name, args, cmd, ctx) {
       }
     }
     for (const file of configs) {
-      const got = readBodyFile(file, cmd, ctx);
-      if (!('text' in got)) return got.reason;
+      const raw = readBodyFile(file, cmd, ctx);
+      if (!('text' in raw)) return raw.reason;
+      const followed = expandCurlConfig(raw.text, cmd, ctx);
+      if (!('text' in followed)) return followed.reason;
+      const got = { text: followed.text };
       const text = `${got.text}\n${args.join('\n')}`;
       if (/api\.github\.com|uploads\.github\.com/i.test(text) || /github\.com/i.test(got.text)) {
         const configMethod = /(?:^|\n)\s*(?:request|-X)\s*=?\s*"?(PUT|POST|PATCH|DELETE)/i.exec(got.text)?.[1] ?? '';
@@ -1601,6 +1734,9 @@ function checkHttp(name, args, cmd, ctx) {
             if (url) {
               const reason = checkApiWrite(url, `${got.text}\n${args.join('\n')}`);
               if (reason) return reason;
+              if (labelsRoute(url) || issueLabelWrite(url, got.text)) {
+                if (addsApprovedLabel([url, got.text, `${url}/labels`])) return REASONS.approve;
+              }
             }
           }
           if (/graphql/.test(got.text)) {
@@ -1676,10 +1812,10 @@ function checkHttp(name, args, cmd, ctx) {
   for (const arg of destinations) {
     const expanded = expandWriteTarget(arg);
     if (expanded === null) return uninspectableCommand(ctx);
-    if (labelsRoute(expanded)) {
+    if (labelsRoute(expanded) || issueLabelWrite(expanded, text)) {
       const got = readLabelSources(httpSources(name, args, cmd), cmd, ctx);
       if (got.reason) return got.reason;
-      if (addsApprovedLabel([expanded, text, got.text])) return REASONS.approve;
+      if (addsApprovedLabel([expanded, text, got.text, `${expanded}/labels`])) return REASONS.approve;
     } else if (addsApprovedLabel([expanded, text])) return REASONS.approve;
     const reason = /github\.com/i.test(expanded) && checkApiWrite(expanded, text);
     if (reason) return reason;
@@ -1752,9 +1888,14 @@ function checkMake(args, ctx, depth) {
   return null;
 }
 
-function checkFirebase(args) {
-  const sub = args.find((a, i) => !a.startsWith('-') && !['--project', '-P', '--config', '-c', '--account', '--token'].includes(args[i - 1]));
+function checkFirebase(args, ctx = {}) {
+  let sub = args.find((a, i) => !a.startsWith('-') && !['--project', '-P', '--config', '-c', '--account', '--token'].includes(args[i - 1]));
   if (!sub) return null;
+  if (/[$`]/.test(sub)) {
+    const expanded = expandGuardedVerb(sub, ctx);
+    if (expanded === null) return REASONS.unresolved;
+    sub = expanded;
+  }
   return /^(deploy|hosting:clone|hosting:channel:deploy|apphosting:rollouts:create|functions:delete)$/.test(sub) ? REASONS.deploy : null;
 }
 
@@ -1865,21 +2006,27 @@ function hiddenCommands(code) {
   const commands = [];
   for (const match of code.matchAll(/%[qQwWxi]?[{\[(<]([^}\])>\n]+)[}\])>]/g)) commands.push(match[1]);
   const decoded = [];
-  for (const match of code.matchAll(/\b(?:base64\.)?(?:b64decode|decodebytes|urlsafe_b64decode|decode64|strict_decode64)\s*\(\s*(?:b)?(['"])([A-Za-z0-9+/=]+)\1/g)) decoded.push(['base64', match[2]]);
-  for (const match of code.matchAll(/Buffer\.from\s*\(\s*(['"])([A-Za-z0-9+/=]+)\1\s*,\s*(['"])base64\3/g)) decoded.push(['base64', match[2]]);
+  for (const match of code.matchAll(/\b(?:base64\.)?(?:b64decode|decodebytes|urlsafe_b64decode|decode64|urlsafe_decode64|strict_decode64)\s*\(\s*(?:b)?(['"])([A-Za-z0-9+/=_-]+)\1/g)) decoded.push(['base64', match[2]]);
+  for (const match of code.matchAll(/Buffer\.from\s*\(\s*(['"])([A-Za-z0-9+/=_-]+)\1\s*,\s*(['"])base64(?:url)?\3/g)) decoded.push(['base64', match[2]]);
   for (const match of code.matchAll(/(['"])([0-9a-fA-F]{8,})\1[\s\S]{0,48}\.(?:pack|unpack)\s*\(\s*(['"])H\*\3/g)) decoded.push(['hex', match[2]]);
   for (const match of code.matchAll(/\b(?:bytes\.fromhex|Buffer\.from)\s*\(\s*(['"])([0-9a-fA-F]{8,})\1\s*(?:,\s*(['"])hex\3)?/g)) decoded.push(['hex', match[2]]);
   for (const [kind, encoded] of decoded) {
-    const text = Buffer.from(encoded, kind).toString('utf8');
+    const normalized = kind === 'base64' ? encoded.replace(/-/g, '+').replace(/_/g, '/') : encoded;
+    const text = Buffer.from(normalized, kind).toString('utf8');
     if (text && !/[^\x09\x0a\x0d\x20-\x7e]/.test(text)) commands.push(text);
   }
   return commands;
 }
 
 function opaqueEncodedLaunch(code) {
-  if (!/\b(?:os\.system|os\.popen|execSync|execFileSync|spawnSync|shell_exec|passthru|os\.execute|system|exec)\s*\(/.test(code)) return false;
-  if (!/\b(?:b64decode|decode64|fromhex|Buffer\.from)\b|\.pack\s*\(/.test(code)) return false;
-  return hiddenCommands(code).length === 0;
+  const launcher = /\b(?:os\.system|os\.popen|execSync|execFileSync|spawnSync|shell_exec|passthru|os\.execute|system|exec)\s*\(/g;
+  const decoder = /\b(?:b64decode|urlsafe_b64decode|decode64|urlsafe_decode64|fromhex|Buffer\.from)\b|\.pack\s*\(/;
+  for (const match of code.matchAll(launcher)) {
+    const slice = code.slice(match.index, match.index + 400);
+    if (!decoder.test(slice)) continue;
+    if (hiddenCommands(slice).length === 0) return true;
+  }
+  return false;
 }
 
 /** Percent literals and decoded payloads passed to a process launcher. */
@@ -1903,15 +2050,48 @@ function checkExecuted(code, ctx, depth, interpreter = '') {
   if (/^(ruby|perl|php|lua)/.test(interpreter)) {
     for (const match of code.matchAll(/`([^`\n]+)`/g)) commands.push(match[1]);
   }
-  for (const match of code.matchAll(/(['"])(git|gh|firebase|gcloud)\1\s*,\s*\[?((?:\s*(['"])[^'"\n]*\4\s*,?)+)/g)) {
+  for (const match of code.matchAll(/(['"])((?:[^'"]*\/)?(?:git|gh|firebase|gcloud))\1\s*,\s*\[?((?:\s*(['"])[^'"\n]*\4\s*,?)+)/g)) {
     const args = [...match[3].matchAll(/(['"])([^'"\n]*)\1/g)].map((part) => part[2]);
-    commands.push([match[2], ...args].join(' '));
+    const tool = commandName(match[2]);
+    if (args[0] === match[2] || commandName(args[0] ?? '') === tool) args.shift();
+    commands.push([tool, ...args].join(' '));
   }
+  for (const match of code.matchAll(/\b(?:execFile|execFileSync|spawn|spawnSync)\s*\(\s*(['"])([^'"]+)\1\s*,\s*\[((?:\s*(['"])[^'"\n]*\4\s*,?)+)/g)) {
+    const tool = commandName(match[2]);
+    if (!['git', 'gh', 'firebase', 'gcloud'].includes(tool)) continue;
+    const args = [...match[3].matchAll(/(['"])([^'"\n]*)\1/g)].map((part) => part[2]);
+    commands.push([tool, ...args].join(' '));
+  }
+  for (const match of code.matchAll(/\bsubprocess\.(?:run|call|Popen|check_output|check_call)\s*\(\s*\[\s*(['"])([^'"]+)\1\s*,((?:\s*(['"])[^'"\n]*\4\s*,?)+)/g)) {
+    const tool = commandName(match[2]);
+    if (!['git', 'gh', 'firebase', 'gcloud'].includes(tool)) continue;
+    const args = [...match[3].matchAll(/(['"])([^'"\n]*)\1/g)].map((part) => part[2]);
+    commands.push([tool, ...args].join(' '));
+  }
+  if (opaqueEncodedLaunch(code)) return uninspectableCommand(ctx);
   for (const command of commands) {
     const reason = checkShell(command, { ...ctx }, depth + 1);
     if (reason) return reason;
   }
-  return checkCode(commands.join('\n'), ctx, depth, true);
+  const inline = checkCode(commands.join('\n'), ctx, depth, true);
+  if (inline) return inline;
+  for (const match of code.matchAll(/\b(?:fetch|urlopen|requests\.(?:post|put|patch|delete)|https?\.request)\s*\([\s\S]{0,500}/g)) {
+    const reason = checkInterpreterHttp(match[0]);
+    if (reason) return reason;
+  }
+  return null;
+}
+
+function checkInterpreterHttp(code) {
+  const text = String(code);
+  if (!/github\.com/i.test(text)) return null;
+  if (!/\b(?:fetch|urlopen|requests\.(?:post|put|patch|delete)|http\.request|https\.request)\b/i.test(text) && !/\bmethod\s*[:=]\s*['"](?:POST|PUT|PATCH|DELETE)/i.test(text)) return null;
+  if (/pulls\/[^/\s'"]+\/merge|\/merges\b|mergePullRequest/.test(text)) return REASONS.prMerge;
+  if (/branches\/[^/\s'"]+\/protection|\/rulesets\b/.test(text)) return REASONS.protection;
+  if (/\/(?:issues|pulls)\/\d+\/labels\b/.test(text) && /\bapproved\b/i.test(text)) return REASONS.approve;
+  if (/\/(?:issues|pulls)\/\d+\b/.test(text) && /labels\\?["']?\s*:/.test(text) && /\bapproved\b/i.test(text)) return REASONS.approve;
+  if (/\/(?:issues|pulls)\/\d+/.test(text) && /[$`]/.test(text) && /labels/i.test(text)) return REASONS.unresolved;
+  return null;
 }
 
 function checkCode(code, ctx, depth, disk = false) {
@@ -1921,11 +2101,21 @@ function checkCode(code, ctx, depth, disk = false) {
     if (next === joined) break;
     joined = next;
   }
-  if (/\b(?:process\.env|os\.environ|ENV)\b/.test(joined)) {
+  if (/\b(?:process\.env|os\.environ|ENV)\b/.test(joined) || /process\s*\[\s*['"]env['"]\s*\]/.test(joined) || /Reflect\.get\(\s*process\s*,\s*['"]env['"]\s*\)/.test(joined) || /\$ENV\s*\{/.test(joined)) {
     for (const m of joined.matchAll(/\b(?:process\.env|os\.environ|ENV)(?:\.([A-Za-z_]\w*)|\[\s*['"]([A-Za-z_]\w*)['"]\s*\])/g)) {
       if (SECRET_ENV.test(m[1] || m[2] || '')) return REASONS.secret;
     }
+    for (const m of joined.matchAll(/process\s*\[\s*['"]env['"]\s*\]\s*(?:\.\s*([A-Za-z_]\w*)|\[\s*['"]([A-Za-z_]\w*)['"]\s*\])/g)) {
+      if (SECRET_ENV.test(m[1] || m[2] || '')) return REASONS.secret;
+    }
+    for (const m of joined.matchAll(/Reflect\.get\(\s*process\s*,\s*['"]env['"]\s*\)\s*(?:\.\s*([A-Za-z_]\w*)|\[\s*['"]([A-Za-z_]\w*)['"]\s*\])/g)) {
+      if (SECRET_ENV.test(m[1] || m[2] || '')) return REASONS.secret;
+    }
+    for (const m of joined.matchAll(/\$ENV\s*\{\s*['"]?([A-Za-z_]\w*)['"]?\s*\}/g)) {
+      if (SECRET_ENV.test(m[1])) return REASONS.secret;
+    }
     if (!disk && /\b(?:os\.environ|process\.env)\b(?!\s*(?:\.|\[))/.test(joined)) return REASONS.secret;
+    if (!disk && /process\s*\[\s*['"]env['"]\s*\](?!\s*(?:\.|\[))/.test(joined)) return REASONS.secret;
     if (!disk && /\b(?:os\.environ|process\.env)\.(?:copy|items|values|keys)\s*\(/.test(joined)) return REASONS.secret;
   }
   for (const m of joined.matchAll(/\b(?:os\.environ\.get|os\.getenv|getenv)\(\s*['"]([A-Za-z_]\w*)['"]/g)) {
@@ -1934,6 +2124,8 @@ function checkCode(code, ctx, depth, disk = false) {
   if (/pulls\/[^/\s'"]+\/merge|\/merges\b|mergePullRequest|enablePullRequestAutoMerge/.test(joined)) return REASONS.prMerge;
   if (/branches\/[^/\s'"]+\/protection|\/rulesets\b/.test(joined)) return REASONS.protection;
   if (opaqueEncodedLaunch(joined)) return uninspectableCommand(ctx);
+  const interpreted = checkInterpreterHttp(joined);
+  if (interpreted) return interpreted;
   for (const command of hiddenCommands(joined)) {
     if (/\s/.test(command) && /\b(git|gh|firebase|gcloud)\b/.test(command)) {
       const reason = checkShell(command, { ...ctx }, depth + 1);
@@ -1961,10 +2153,25 @@ function checkCode(code, ctx, depth, disk = false) {
       if (reason) return reason;
     }
   }
-  for (const m of code.matchAll(/(['"])(git|gh|firebase|gcloud)\1\s*,\s*\[?((?:\s*(['"])[^'"\n]*\4\s*,?)+)/g)) {
+  for (const m of code.matchAll(/(['"])((?:[^'"]*\/)?(?:git|gh|firebase|gcloud))\1\s*,\s*\[?((?:\s*(['"])[^'"\n]*\4\s*,?)+)/g)) {
     const args = [...m[3].matchAll(/(['"])([^'"\n]*)\1/g)].map((a) => a[2]);
-    if (args[0] === m[2]) args.shift();
-    const reason = checkCommand([m[2], ...args], { words: [], inputs: [], bodies: [] }, { ...ctx }, depth + 1);
+    const tool = commandName(m[2]);
+    if (args[0] === m[2] || commandName(args[0] ?? '') === tool) args.shift();
+    const reason = checkCommand([tool, ...args], { words: [], inputs: [], bodies: [] }, { ...ctx }, depth + 1);
+    if (reason) return reason;
+  }
+  for (const m of code.matchAll(/\b(?:execFile|execFileSync|spawn|spawnSync)\s*\(\s*(['"])([^'"]+)\1\s*,\s*\[((?:\s*(['"])[^'"\n]*\4\s*,?)+)/g)) {
+    const tool = commandName(m[2]);
+    if (!['git', 'gh', 'firebase', 'gcloud'].includes(tool)) continue;
+    const args = [...m[3].matchAll(/(['"])([^'"\n]*)\1/g)].map((a) => a[2]);
+    const reason = checkCommand([tool, ...args], { words: [], inputs: [], bodies: [] }, { ...ctx }, depth + 1);
+    if (reason) return reason;
+  }
+  for (const m of code.matchAll(/\bsubprocess\.(?:run|call|Popen|check_output|check_call)\s*\(\s*\[\s*(['"])([^'"]+)\1\s*,((?:\s*(['"])[^'"\n]*\4\s*,?)+)/g)) {
+    const tool = commandName(m[2]);
+    if (!['git', 'gh', 'firebase', 'gcloud'].includes(tool)) continue;
+    const args = [...m[3].matchAll(/(['"])([^'"\n]*)\1/g)].map((a) => a[2]);
+    const reason = checkCommand([tool, ...args], { words: [], inputs: [], bodies: [] }, { ...ctx }, depth + 1);
     if (reason) return reason;
   }
   return checkGraphql(code);
@@ -2021,7 +2228,56 @@ function applyXargs(opts, words, cmd, ctx, raw = words) {
 
 // ---------------------------------------------------------------- dispatch
 
+function hookGuardPath(file, ctx) {
+  if (!file || /[$`]/.test(file)) return false;
+  const full = resolvePath(ctx.cwd, file);
+  return /(?:^|\/)\.cursor\/hooks\.json$/.test(full) || /(?:^|\/)\.cursor\/hooks(?:\/|$)/.test(full);
+}
+
+function checkHookWrite(raw, cmd, ctx) {
+  for (const out of cmd.outputs ?? []) {
+    if (hookGuardPath(out, ctx)) return REASONS.hookWrite;
+    if (/[$`]/.test(out) && /\.cursor\/hooks/.test(out)) return REASONS.hookWrite;
+  }
+  const words = raw.map((word) => commandName(word) === word ? word : word);
+  const name = commandName(raw[0] ?? '');
+  const operands = raw.slice(1).filter((word) => !word.startsWith('-'));
+  if (['cp', 'mv', 'rm', 'tee', 'install', 'truncate', 'dd'].includes(name)) {
+    const targets = name === 'cp' || name === 'mv' || name === 'install' ? operands.slice(-1) : operands;
+    if (name === 'dd') {
+      const dest = raw.find((word) => word.startsWith('of='));
+      if (dest && hookGuardPath(dest.slice(3), ctx)) return REASONS.hookWrite;
+    } else if (targets.some((file) => hookGuardPath(file, ctx))) return REASONS.hookWrite;
+  }
+  if ((name === 'sed' || name === 'perl') && raw.some((word) => word === '-i' || word.startsWith('-i') || word === '--in-place')) {
+    if (operands.some((file) => hookGuardPath(file, ctx))) return REASONS.hookWrite;
+  }
+  return null;
+}
+
+export function checkHookEdit(input = {}) {
+  const tool = String(input.tool_name || '');
+  if (!/write|edit|replace|delete|patch|notebook/i.test(tool)) return null;
+  const found = [];
+  const walk = (value) => {
+    if (!value) return;
+    if (typeof value === 'string') { found.push(value); return; }
+    if (Array.isArray(value)) { for (const item of value) walk(item); return; }
+    if (typeof value === 'object') {
+      for (const [key, item] of Object.entries(value)) {
+        if (/path|file|target/i.test(key) || typeof item === 'object') walk(item);
+      }
+    }
+  };
+  walk(input.tool_input ?? input);
+  const cwd = input.cwd || process.cwd();
+  if (found.some((file) => hookGuardPath(file, { cwd }))) return REASONS.hookWrite;
+  return null;
+}
+
 function checkCommand(raw, cmd, ctx, depth) {
+  const hookWrite = checkHookWrite(raw, cmd, ctx);
+  if (hookWrite) return hookWrite;
   for (const input of cmd.inputs) if (isSecretArg(input)) return REASONS.secret;
   const configReason = gitConfigOverride(raw);
   if (configReason) return configReason;
@@ -2079,7 +2335,7 @@ function checkCommand(raw, cmd, ctx, depth) {
     const launched = raw.map((word) => commandName(word));
     return launched.includes('env') || launched.includes('printenv') ? REASONS.secret : null;
   }
-  const name = commandName(words[0]);
+  const name = launchedTool(words[0], ctx);
   const args = words.slice(1);
 
   if (name === 'cd' || name === 'pushd') {
@@ -2138,7 +2394,7 @@ function checkCommand(raw, cmd, ctx, depth) {
   if (INTERPRETERS.test(name)) {
     const firebaseBin = args.findIndex((a) => /(^|\/)firebase(?:\.js)?$/.test(a) || a.includes('firebase-tools'));
     if (firebaseBin >= 0) {
-      const reason = checkFirebase(args.slice(firebaseBin + 1));
+      const reason = checkFirebase(args.slice(firebaseBin + 1), ctx);
       if (reason) return reason;
     }
     for (const code of [...args, ...cmd.bodies]) {
@@ -2264,7 +2520,7 @@ function checkCommand(raw, cmd, ctx, depth) {
     case 'curl': case 'wget': case 'http': case 'https': case 'xh':
       return checkHttp(name, args, cmd, ctx) || checkSecretArgs(name, args);
     case 'firebase': case 'firebase-tools': {
-      const reason = checkFirebase(args);
+      const reason = checkFirebase(args, ctx);
       if (reason) return reason;
       if (args.includes('emulators:exec')) {
         for (const arg of args) {
