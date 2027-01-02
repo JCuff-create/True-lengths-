@@ -306,6 +306,16 @@ The security reviewer reported two Medium findings on `988fa82` that `33c2264` d
 | A labels write could add `approved` from a file or stdin body. | Medium | The file or stdin body is read before a labels write is allowed. |
 | `curl`, `wget`, and `http` could send a secret environment expansion. | Medium | Those clients deny the same secret expansions that `gh` already denies. |
 
+## Spaced names, encoded interpreters, and substituted labels (2027-01-02)
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| A spaced credential basename without a separator skipped the shell secret check. | Medium | A short spaced basename that `isSecretPath` classifies as a credential is denied. Longer comment prose stays allowed. |
+| Interpreter `%[...]` literals and base64 or hex payloads hid a protected command. | Medium | Those literals are decoded and checked. A launcher whose encoded payload is not a literal is denied. |
+| A labels body supplied through command substitution was checked as literal text. | High | A simple `cat` or `echo` substitution is expanded before the approval check. An expansion that cannot be read is denied. |
+| A readable curl config made a documentation label write fail closed. | Medium | The config file is read as a label source. A documentation label stays allowed, and a config that adds `approved` is denied. |
+| REST `gh api --input` skipped a labels file on `33c2264`. | Medium | Already closed in `ea64e34`. Rechecked: the file body is read before the write is allowed. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.

@@ -1447,15 +1447,38 @@ function labelsRoute(endpoint) {
   return /\/labels\/?$/.test(route);
 }
 
+/** Expands a simple `$(cat file)` or backtick body so a labels write can be checked. */
+function expandLabelBody(value, cmd, ctx) {
+  const text = String(value ?? '');
+  if (!/[$`]/.test(text)) return { text };
+  const matches = [...text.matchAll(/\$\(([\s\S]*?)\)|`([^`]*)`/g)];
+  if (!matches.length) return { reason: uninspectableCommand(ctx) };
+  let expanded = text;
+  for (const match of matches) {
+    const { commands } = parse(match[1] ?? match[2] ?? '');
+    if (commands.length !== 1) return { reason: uninspectableCommand(ctx) };
+    const got = producerOutput(commands[0], cmd, ctx);
+    if (!('text' in got)) return { reason: uninspectableCommand(ctx) };
+    expanded = expanded.replace(match[0], got.text);
+  }
+  if (/[$`]/.test(expanded)) return { reason: uninspectableCommand(ctx) };
+  return { text: expanded };
+}
+
 function readLabelSources(sources, cmd, ctx) {
   const parts = [];
   for (const source of sources) {
     if (source.opaque) return { reason: uninspectableCommand(ctx) };
-    if ('inline' in source) { parts.push(source.inline); continue; }
-    if (!('file' in source)) continue;
-    const got = STDIN_PATHS.test(source.file) || source.file === '-' ? stdinBody(cmd, cmd, ctx) : readBodyFile(source.file, cmd, ctx);
-    if (!('text' in got)) return { reason: got.reason };
-    parts.push(got.text);
+    let text = '';
+    if ('inline' in source) text = source.inline;
+    else if ('file' in source) {
+      const got = STDIN_PATHS.test(source.file) || source.file === '-' ? stdinBody(cmd, cmd, ctx) : readBodyFile(source.file, cmd, ctx);
+      if (!('text' in got)) return { reason: got.reason };
+      text = got.text;
+    } else continue;
+    const expanded = expandLabelBody(text, cmd, ctx);
+    if (!('text' in expanded)) return { reason: expanded.reason };
+    parts.push(expanded.text.replace(/\\"/g, '"').replace(/\\'/g, "'"));
   }
   return { text: parts.join('\n') };
 }
@@ -1493,7 +1516,7 @@ const CURL_SHORT_VALUES = 'AbcCdDeEFHKmoPQrtTuUwxXyYz';
 /** Body sources of one curl option: files to read or inline text. */
 function curlSource(opt, value) {
   if (opt === 'upload-file') return value === '.' ? { file: '-' } : { file: value };
-  if (opt === 'config') return { opaque: true };
+  if (opt === 'config') return { file: value };
   if (opt === 'data-raw' || opt === 'form-string') return { inline: value };
   if (opt === 'data-urlencode' || opt === 'url-query' || opt === 'variable') {
     const m = /^[^=@]*@([\s\S]+)$/.exec(opt === 'url-query' ? value.replace(/^\+/, '') : value);
@@ -1758,8 +1781,8 @@ function isSecretArg(arg) {
   } else if (/^[A-Za-z_][\w.-]*=/.test(value)) value = value.slice(value.indexOf('=') + 1);
   value = value.replace(/^[@<]+/, '');
   if (!value) return false;
-  // Prose can mention credential names. A spaced value is a path only with a separator or a credential filename.
-  if (/\s/.test(value) && !/[\\/]/.test(value) && !isSecretFilename(value)) return false;
+  // Prose can mention credential names. A spaced value is a path only with a separator, a credential filename, or a short credential basename.
+  if (/\s/.test(value) && !/[\\/]/.test(value) && !isSecretFilename(value) && !isSpacedSecretName(value)) return false;
   // Treat `item.key` style property paths as data unless they look like key files.
   if (/\.key$/i.test(value) && !value.includes('/') && !/(priv|server|client|tls|ssl|api|secret|sign|service|ssh|auth|cert)/i.test(value)) return false;
   return isSecretPath(value);
@@ -1772,6 +1795,14 @@ function isSecretFilename(value) {
   if (/^\.(netrc|git-credentials|pgpass)$/.test(base) || base === 'credentials' || base === '.npmrc') return true;
   if (/credentials?([._ -][^/]*)?\.json$/.test(base) || /adminsdk.*\.json$/.test(base)) return true;
   return /service[._ -]?account.*\.json$/.test(base);
+}
+
+/** A short spaced basename that isSecretPath still classifies as a credential. */
+function isSpacedSecretName(value) {
+  const words = String(value).trim().split(/\s+/);
+  if (words.length < 2 || words.length > 4) return false;
+  if (!words.every((word) => /^[\w.@+-]+$/i.test(word))) return false;
+  return isSecretPath(value);
 }
 
 /** File operands of a grep-like command, without its search pattern. */
@@ -1829,9 +1860,40 @@ function checkEnvPrint(name, args) {
 }
 
 /** Inline interpreter code: look for embedded commands and secret file literals. */
+/** Commands hidden in percent literals or a literal base64/hex payload. */
+function hiddenCommands(code) {
+  const commands = [];
+  for (const match of code.matchAll(/%[qQwWxi]?[{\[(<]([^}\])>\n]+)[}\])>]/g)) commands.push(match[1]);
+  const decoded = [];
+  for (const match of code.matchAll(/\b(?:base64\.)?(?:b64decode|decodebytes|urlsafe_b64decode|decode64|strict_decode64)\s*\(\s*(?:b)?(['"])([A-Za-z0-9+/=]+)\1/g)) decoded.push(['base64', match[2]]);
+  for (const match of code.matchAll(/Buffer\.from\s*\(\s*(['"])([A-Za-z0-9+/=]+)\1\s*,\s*(['"])base64\3/g)) decoded.push(['base64', match[2]]);
+  for (const match of code.matchAll(/(['"])([0-9a-fA-F]{8,})\1[\s\S]{0,48}\.(?:pack|unpack)\s*\(\s*(['"])H\*\3/g)) decoded.push(['hex', match[2]]);
+  for (const match of code.matchAll(/\b(?:bytes\.fromhex|Buffer\.from)\s*\(\s*(['"])([0-9a-fA-F]{8,})\1\s*(?:,\s*(['"])hex\3)?/g)) decoded.push(['hex', match[2]]);
+  for (const [kind, encoded] of decoded) {
+    const text = Buffer.from(encoded, kind).toString('utf8');
+    if (text && !/[^\x09\x0a\x0d\x20-\x7e]/.test(text)) commands.push(text);
+  }
+  return commands;
+}
+
+function opaqueEncodedLaunch(code) {
+  if (!/\b(?:os\.system|os\.popen|execSync|execFileSync|spawnSync|shell_exec|passthru|os\.execute|system|exec)\s*\(/.test(code)) return false;
+  if (!/\b(?:b64decode|decode64|fromhex|Buffer\.from)\b|\.pack\s*\(/.test(code)) return false;
+  return hiddenCommands(code).length === 0;
+}
+
+/** Percent literals and decoded payloads passed to a process launcher. */
+function launchedHiddenCommands(code) {
+  const commands = [];
+  for (const match of code.matchAll(/\b(?:os\.system|os\.popen|execSync|execFileSync|spawnSync|shell_exec|passthru|os\.execute|system|exec)\s*\(([\s\S]*?)\)/g)) {
+    commands.push(...hiddenCommands(match[1]));
+  }
+  return commands;
+}
+
 /** Checks commands a script passes to a process launcher, without treating fixture strings as commands. */
 function checkExecuted(code, ctx, depth, interpreter = '') {
-  const commands = [];
+  const commands = launchedHiddenCommands(code);
   for (const match of code.matchAll(/\b(?:os\.system|os\.popen|execSync|execFileSync|spawnSync|shell_exec|passthru|os\.execute|system|exec)\s*\(\s*(['"`])([\s\S]*?)\1/g)) {
     commands.push(match[2]);
   }
@@ -1871,6 +1933,13 @@ function checkCode(code, ctx, depth, disk = false) {
   }
   if (/pulls\/[^/\s'"]+\/merge|\/merges\b|mergePullRequest|enablePullRequestAutoMerge/.test(joined)) return REASONS.prMerge;
   if (/branches\/[^/\s'"]+\/protection|\/rulesets\b/.test(joined)) return REASONS.protection;
+  if (opaqueEncodedLaunch(joined)) return uninspectableCommand(ctx);
+  for (const command of hiddenCommands(joined)) {
+    if (/\s/.test(command) && /\b(git|gh|firebase|gcloud)\b/.test(command)) {
+      const reason = checkShell(command, { ...ctx }, depth + 1);
+      if (reason) return reason;
+    }
+  }
   for (const text of joined === code ? [code] : [code, joined]) {
     for (const m of text.matchAll(/(['"`])((?:\\.|(?!\1)[^\\\n])*)\1/g)) {
       const literal = m[2];
