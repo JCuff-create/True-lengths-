@@ -570,6 +570,7 @@ function unwrap(input, found = { calls: [], alternates: [] }) {
     const w = words[i];
     if (/^[A-Za-z_]\w*=/.test(w) || KEYWORDS.has(w)) { i += 1; continue; }
     const name = commandName(w);
+    if (name === 'busybox') { i += 1; continue; }
     if (name === 'timeout' || name === 'gtimeout') {
       i += 1;
       while (words[i]?.startsWith('-')) i += ['-s', '-k', '--signal', '--kill-after'].includes(words[i]) ? 2 : 1;
@@ -1177,6 +1178,11 @@ function checkGit(args, ctx, depth = 0) {
   if (sub === 'checkout' || sub === 'restore' || sub === 'switch') {
     const files = rest.includes('--') ? rest.slice(rest.indexOf('--') + 1) : rest.filter((arg) => !arg.startsWith('-'));
     if (files.some((file) => hookGuardPath(file, local) || destinationTouchesGuard(file, local))) return REASONS.hookWrite;
+  }
+  if (sub === 'reset' && rest.includes('--hard') && destinationTouchesGuard('.', local)) return REASONS.hookWrite;
+  if (sub === 'stash') {
+    const stashAction = rest.find((arg) => !arg.startsWith('-')) ?? 'push';
+    if (['push', 'pop', 'apply', 'save'].includes(stashAction) && destinationTouchesGuard('.', local)) return REASONS.hookWrite;
   }
   if (sameCheckout && (sub === 'checkout' || sub === 'switch')) {
     const flag = rest.findIndex((a) => ['-b', '-B', '-c', '-C', '--create', '--orphan'].includes(a));
@@ -2395,6 +2401,12 @@ function checkHookCodeWrite(code, ctx) {
   for (const match of text.matchAll(/\b(?:writeFile(?:Sync)?|appendFile(?:Sync)?|createWriteStream|write_text|write_bytes)\s*\(\s*(['"])([^'"]+)\1/g)) {
     writes.push(match[2]);
   }
+  for (const match of text.matchAll(/\b(?:copyFile(?:Sync)?|rename(?:Sync)?|copy2?|copyfile|move|replace|rename)\s*\(\s*(['"])[^'"]+\1\s*,\s*(['"])([^'"]+)\2/g)) {
+    writes.push(match[3]);
+  }
+  for (const match of text.matchAll(/\bPath\s*\(\s*(['"])([^'"]+)\1\s*\)\s*\.\s*(?:write_text|write_bytes)\s*\(/g)) {
+    writes.push(match[2]);
+  }
   if (writes.some((file) => hookGuardPath(file, ctx))) return REASONS.hookWrite;
   for (const match of text.matchAll(/\b(?:open|writeFile(?:Sync)?|appendFile(?:Sync)?|createWriteStream|write_text|write_bytes)\s*\(\s*([^,\n)]+)/g)) {
     if (/[$`]/.test(match[1]) && /\.cursor\/hooks/.test(text)) return REASONS.hookWrite;
@@ -2431,7 +2443,7 @@ function checkHookWrite(raw, cmd, ctx) {
   if (found.chdir) {
     const dir = /[$`]/.test(found.chdir) ? expandGuardedVerb(found.chdir, ctx) : found.chdir;
     if (dir) writeCtx = { ...ctx, cwd: resolvePath(ctx.cwd, dir) };
-    else if (['cp', 'mv', 'rm', 'tee', 'install', 'truncate', 'dd', 'ln', 'link', 'rsync', 'tar', 'patch', 'unzip', 'sed', 'perl'].includes(name) || (name === 'git' && words.some((word) => ['checkout', 'restore', 'switch', 'apply'].includes(word)))) return REASONS.hookWrite;
+    else if (['cp', 'mv', 'rm', 'tee', 'install', 'truncate', 'dd', 'ln', 'link', 'rsync', 'tar', 'bsdtar', 'gtar', 'patch', 'unzip', '7z', 'cpio', 'sed', 'perl'].includes(name) || (name === 'git' && words.some((word) => ['checkout', 'restore', 'switch', 'apply', 'reset', 'stash'].includes(word)))) return REASONS.hookWrite;
   }
   const operands = words.slice(1).filter((word) => !word.startsWith('-'));
   if (['cp', 'mv', 'rm', 'tee', 'install', 'truncate', 'dd', 'ln', 'link'].includes(name)) {
@@ -2523,10 +2535,24 @@ function rsyncOperands(words) {
   return operands;
 }
 
+function tarExtracts(words) {
+  return words.some((word) => word === '--extract' || word === '--get' || /^-[^-]*x/.test(word) || /^[A-Za-z]*x[A-Za-z]*$/.test(word));
+}
+
+function archiveHasLink(name, file, ctx) {
+  if (name !== 'tar') return false;
+  const result = spawnSync('tar', ['-tvf', resolvePath(ctx.cwd, file)], { encoding: 'utf8', timeout: 2000 });
+  if (result.status !== 0) return true;
+  return result.stdout.split('\n').some((line) => /^l/.test(line) || / -> /.test(line));
+}
+
 function checkArchiveWrite(name, words, ctx) {
-  if (name === 'tar' && !words.some((word) => word === '--extract' || word === '--get' || /^-[^-]*x/.test(word))) return null;
+  if (name === 'bsdtar' || name === 'gtar') name = 'tar';
+  if (name === 'tar' && !tarExtracts(words)) return null;
   if (name === 'unzip' && words.some((word) => word === '-l' || word === '-Z' || word === '-v')) return null;
-  if (!['tar', 'unzip', 'rsync'].includes(name)) return null;
+  if (name === '7z' && !words.some((word) => word === 'x' || word === 'e')) return null;
+  if (name === 'cpio' && !words.some((word) => word === '-i' || /^-[^-]*i/.test(word))) return null;
+  if (!['tar', 'unzip', 'rsync', '7z', 'cpio'].includes(name)) return null;
   const operands = rsyncOperands(words);
   let dest = '.';
   if (name === 'tar') {
@@ -2537,6 +2563,11 @@ function checkArchiveWrite(name, words, ctx) {
   } else if (name === 'unzip') {
     const at = words.indexOf('-d');
     if (at >= 0) dest = words[at + 1] ?? '.';
+  } else if (name === '7z') {
+    const out = words.find((word) => /^-o/.test(word));
+    dest = out ? out.slice(2) || '.' : '.';
+  } else if (name === 'cpio') {
+    dest = '.';
   } else dest = operands.at(-1) ?? '.';
   if (!destinationTouchesGuard(dest, ctx)) return null;
   if (name === 'rsync') {
@@ -2544,9 +2575,12 @@ function checkArchiveWrite(name, words, ctx) {
     if (!source || sourceWritesGuard(source, dest, ctx)) return REASONS.hookWrite;
     return null;
   }
-  const archive = operands.find((word) => word !== dest) ?? '';
+  const mode = name === 'tar' && words[1] && /^[A-Za-z]+$/.test(words[1]) ? words[1] : '';
+  const archive = operands.find((word) => word !== dest && word !== mode && word !== 'x' && word !== 'e') ?? '';
+  if (name === '7z' || name === 'cpio') return REASONS.hookWrite;
   const members = archive ? listedMembers(name, archive, ctx) : null;
   if (!members) return REASONS.hookWrite;
+  if (archiveHasLink(name, archive, ctx)) return REASONS.hookWrite;
   if (members.some((member) => hookGuardPath(path.join(dest, member), ctx))) return REASONS.hookWrite;
   return null;
 }
@@ -2562,7 +2596,7 @@ function patchTargets(text) {
 function mcpReadOnly(input) {
   const blob = JSON.stringify(input ?? {});
   const readAction = /"(?:action|operation|method|mode)"\s*:\s*"(?:read|get|list|fetch|search)"/i.test(blob);
-  const writeField = /"(?:contents|content|new_string|patch|diff)"\s*:/.test(blob);
+  const writeField = /"(?:contents|content|new_string|patch|diff|text|data|body|value)"\s*:/.test(blob);
   return readAction && !writeField;
 }
 

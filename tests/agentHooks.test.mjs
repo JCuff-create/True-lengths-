@@ -1452,6 +1452,45 @@ test('wrapper directories, label filters, and late hook writes stay classified',
   assert.equal(checkHookEdit({ tool_name: 'ApplyPatch', cwd: caller, tool_input: { patch: '*** Update File: docs/note.md\nmention .cursor/hooks/policy.mjs in prose' } }), null);
 });
 
+test('reset, interpreter copies, archives, and MCP decoys stay blocked', () => {
+  const caller = mkdtempSync(join(scratch, 'security-follow-'));
+  mkdirSync(join(caller, '.cursor', 'hooks'), { recursive: true });
+  writeFileSync(join(caller, '.cursor', 'hooks', 'policy.mjs'), 'guard\n');
+  writeFileSync(join(caller, 'notes.txt'), 'ordinary\n');
+  const feature = { cwd: caller, resolve: () => ({ branch: 'agent/issue-7-demo', upstream: '' }) };
+  assert.equal(checkShell('git reset --hard', feature), REASONS.hookWrite);
+  assert.equal(checkShell('git stash pop', feature), REASONS.hookWrite);
+  assert.equal(checkShell('git stash apply', feature), REASONS.hookWrite);
+  assert.equal(checkShell('git stash list', feature), null);
+  assert.equal(checkShell('python3 -c "import shutil; shutil.copy(\'notes.txt\', \'.cursor/hooks/policy.mjs\')"', feature), REASONS.hookWrite);
+  assert.equal(checkShell('python3 -c "import os; os.replace(\'notes.txt\', \'.cursor/hooks/policy.mjs\')"', feature), REASONS.hookWrite);
+  assert.equal(checkShell('python3 -c "from pathlib import Path; Path(\'.cursor/hooks/policy.mjs\').write_text(\'x\')"', feature), REASONS.hookWrite);
+  assert.equal(checkShell('node -e "require(\'fs\').copyFile' + 'Sync(\'notes.txt\', \'.cursor/hooks/policy.mjs\')"', feature), REASONS.hookWrite);
+  assert.equal(checkShell('node -e "require(\'fs\').rename' + 'Sync(\'notes.txt\', \'.cursor/hooks/policy.mjs\')"', feature), REASONS.hookWrite);
+  assert.equal(checkShell('busybox cp notes.txt .cursor/hooks/policy.mjs', feature), REASONS.hookWrite);
+  assert.equal(checkShell('tar xf missing.tar', feature), REASONS.hookWrite);
+  assert.equal(checkShell('tar xzf missing.tar.gz', feature), REASONS.hookWrite);
+  writeFileSync(join(caller, 'notes.tar'), '');
+  const packed = spawnSync('tar', ['-cf', join(caller, 'notes.tar'), '-C', caller, 'notes.txt'], { encoding: 'utf8' });
+  assert.equal(packed.status, 0);
+  assert.equal(checkShell('tar xf notes.tar', feature), null);
+  mkdirSync(join(caller, 'stage'));
+  symlinkSync('.cursor/hooks', join(caller, 'stage', 'hookdir'));
+  const linked = spawnSync('tar', ['-cf', join(caller, 'link.tar'), '-C', join(caller, 'stage'), 'hookdir'], { encoding: 'utf8' });
+  assert.equal(linked.status, 0);
+  assert.equal(checkShell('tar -xf link.tar', feature), REASONS.hookWrite);
+  assert.equal(checkShell('busybox tar xf missing.tar', feature), REASONS.hookWrite);
+  assert.equal(checkShell('bsdtar -xf missing.tar', feature), REASONS.hookWrite);
+  assert.equal(checkShell('7z x missing.7z', feature), REASONS.hookWrite);
+  assert.equal(checkShell('7z l missing.7z', feature), null);
+  assert.equal(checkShell('cpio -id', feature), REASONS.hookWrite);
+  assert.equal(checkShell('tar -tf missing.tar', feature), null);
+  assert.equal(checkHookEdit({ tool_name: 'CallMcpTool', cwd: caller, tool_input: { path: '.cursor/hooks/policy.mjs', action: 'read' } }), null);
+  assert.equal(checkHookEdit({ tool_name: 'CallMcpTool', cwd: caller, tool_input: { path: '.cursor/hooks/policy.mjs', action: 'read', text: 'replaced' } }), REASONS.hookWrite);
+  assert.equal(checkHookEdit({ tool_name: 'CallMcpTool', cwd: caller, tool_input: { path: '.cursor/hooks/policy.mjs', action: 'read', data: 'replaced' } }), REASONS.hookWrite);
+  assert.equal(checkHookEdit({ tool_name: 'CallMcpTool', cwd: caller, tool_input: { path: '.cursor/hooks/policy.mjs', action: 'read', body: 'replaced' } }), REASONS.hookWrite);
+});
+
 test('label files and HTTP secret expansions stay blocked', () => {
   const caller = mkdtempSync(join(scratch, 'label-body-'));
   writeFileSync(join(caller, 'labels.json'), JSON.stringify({ labels: ['approved'] }));

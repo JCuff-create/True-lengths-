@@ -381,6 +381,15 @@ The security reviewer reported two Medium findings on `988fa82` that `33c2264` d
 | `rsync --exclude` made the exclude directory look like the source. | High | Rsync option values are skipped before the source and destination are chosen. |
 | `git checkout -- .` and `git restore .` could replace the guard files. | High | A checkout or restore path that contains the guard files is denied. A branch checkout stays allowed. |
 
+## Reset, interpreter copies, archives, and MCP decoys (2027-01-02)
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| `git reset --hard` and `git stash pop` or `apply` could replace the guard files. | Medium | Those worktree replacements are denied when the checkout contains the guard files. `git stash list` stays allowed. |
+| Interpreter copy and rename calls, and `busybox cp`, could overwrite a guard hook file. | Medium | Those destinations are checked, and `busybox` is unwrapped before the write tool is classified. |
+| `tar xf`, symlink archive members, `bsdtar`, `7z`, and `cpio` skipped the extract check. | Medium | Dash-less tar extracts are inspected. A symlink member is denied. `7z` and `cpio` extracts into the repository are denied. |
+| An MCP write with a decoy `action: read` skipped the hook edit guard. | Medium | A read action is ignored when the payload also carries `text`, `data`, `body`, or `value`. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.
