@@ -352,6 +352,19 @@ The security reviewer reported two Medium findings on `988fa82` that `33c2264` d
 | `mawk` and `nawk` skipped the awk program check. | High | Those names are inspected the same way as `awk`. |
 | `__import__('os').environ` and awk `ENVIRON` skipped the secret check. | Medium | A secret-named read through those forms is denied. |
 
+## Constructed launches, label arrays, and hook destinations (2027-01-02)
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| A literal `fromCharCode` launch was denied because the argument match stopped at the first parenthesis. | Medium | The launcher argument is read through the matching parenthesis. A literal safe command stays allowed, and a protected command stays denied. |
+| A raw label array `["approved"]` skipped the approval check. | High | On a labels route, a raw array or a bare label string that names `approved` is denied. The word in a title stays allowed. |
+| `cp -rt` skipped the hook destination. | High | A combined short flag that ends in `t` uses the next argument as the destination directory. |
+| An MCP read of a hook file, or a documentation patch that only mentioned the path, was denied. | Medium | An explicit MCP read stays allowed. A patch is denied only when its target file is a guard hook file. |
+| `subprocess.run` with a non-literal `chr` payload skipped the constructed-launch check. | Medium | `subprocess.run`, `call`, `Popen`, `check_output`, and `check_call` are inspected the same way as the other launchers. |
+| A write tool whose name contained `shell` skipped the hook edit guard. | Medium | Only the shell tool names themselves are skipped. |
+| A hard-link write was missed after the shell changed directory. | Medium | The inode is compared with guard files found from the current directory, the hook directory, and the destination's parents. |
+| `sudo -D` and `env -C` resolved a relative hook write against the original directory. | Medium | The destination is resolved in the directory those wrappers select. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.

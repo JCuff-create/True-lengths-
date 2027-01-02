@@ -1484,7 +1484,7 @@ function checkGhApi(args, cmd, ctx) {
   if (labelsRoute(endpoint) || issueLabelWrite(endpoint, [body, ...fields].join('\n'))) {
     const got = readLabelSources(sources, cmd, ctx);
     if (got.reason) return got.reason;
-    if (labelBodyAddsApproved([body, got.text].join('\n'))) return REASONS.approve;
+    if (labelBodyAddsApproved([body, got.text].join('\n'), endpoint)) return REASONS.approve;
   } else if (addsApprovedLabel([endpoint, ...fields])) return REASONS.approve;
   const expanded = expandWriteTarget(endpoint);
   if (expanded === null) return uninspectableCommand(ctx);
@@ -1597,7 +1597,7 @@ function addsApprovedLabel(args) {
 }
 
 /** True only when `approved` is a label value, not a word in a title or body. */
-function labelBodyAddsApproved(text) {
+function labelBodyAddsApproved(text, endpoint = '') {
   const body = String(text).replace(/\\"/g, '"').replace(/\\'/g, "'");
   for (const match of body.matchAll(/["']?labels["']?\s*:\s*(\[[^\]]*\]|"[^"]*"|'[^']*')/gi)) {
     if (/(^|[\[,\s"'])approved($|[\]\s,"'])/i.test(match[1])) return true;
@@ -1605,7 +1605,11 @@ function labelBodyAddsApproved(text) {
   for (const match of body.matchAll(/(?:^|[\s&])labels(?:\[\])?=([^\s&"']*)/gi)) {
     if (match[1].split(',').some((part) => part.trim().toLowerCase() === 'approved')) return true;
   }
-  return false;
+  if (!labelsRoute(endpoint)) return false;
+  for (const match of body.matchAll(/(?:^|[\s=])(\[[^\]]*\])/g)) {
+    if (/(^|[\[,\s"'])approved($|[\]\s,"'])/i.test(match[1])) return true;
+  }
+  return /(?:^|[\s=])["']approved["'](?:\s|$)/i.test(body) || /(?:^|[\s=])approved(?:\s|$)/i.test(body.trim());
 }
 
 function checkGh(args, cmd, ctx) {
@@ -1747,7 +1751,7 @@ function checkHttp(name, args, cmd, ctx) {
               const reason = checkApiWrite(url, `${got.text}\n${args.join('\n')}`);
               if (reason) return reason;
               if (labelsRoute(url) || issueLabelWrite(url, got.text)) {
-                if (labelBodyAddsApproved(got.text)) return REASONS.approve;
+                if (labelBodyAddsApproved(got.text, url)) return REASONS.approve;
               }
             }
           }
@@ -1827,7 +1831,7 @@ function checkHttp(name, args, cmd, ctx) {
     if (labelsRoute(expanded) || issueLabelWrite(expanded, text)) {
       const got = readLabelSources(httpSources(name, args, cmd), cmd, ctx);
       if (got.reason) return got.reason;
-      if (labelBodyAddsApproved([text, got.text].join('\n'))) return REASONS.approve;
+      if (labelBodyAddsApproved([text, got.text].join('\n'), expanded)) return REASONS.approve;
     } else if (addsApprovedLabel([expanded, text])) return REASONS.approve;
     const reason = /github\.com/i.test(expanded) && checkApiWrite(expanded, text);
     if (reason) return reason;
@@ -2050,10 +2054,39 @@ function constructedCommands(code) {
   return commands.filter((command) => command && !/[^\x09\x0a\x0d\x20-\x7e]/.test(command));
 }
 
+const PROCESS_LAUNCHER = /\b(?:os\.system|os\.popen|subprocess\.(?:run|call|Popen|check_output|check_call)|execSync|execFileSync|spawnSync|shell_exec|passthru|os\.execute|system|exec)\s*\(/g;
+
+function balancedArgument(code, open) {
+  let depth = 0;
+  let quote = '';
+  for (let i = open; i < code.length; i += 1) {
+    const ch = code[i];
+    if (quote) {
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return code.slice(open + 1, i);
+    }
+  }
+  return code.slice(open + 1);
+}
+
+function launcherArguments(code) {
+  const args = [];
+  for (const match of code.matchAll(PROCESS_LAUNCHER)) {
+    args.push(balancedArgument(code, match.index + match[0].length - 1));
+  }
+  return args;
+}
+
 function opaqueConstructedLaunch(code) {
-  const launcher = /\b(?:os\.system|os\.popen|execSync|execFileSync|spawnSync|shell_exec|passthru|os\.execute|system|exec)\s*\(([\s\S]*?)\)/g;
-  for (const match of code.matchAll(launcher)) {
-    if (/\b(?:fromCharCode|chr)\s*\(/.test(match[1]) && constructedCommands(match[1]).length === 0) return true;
+  for (const arg of launcherArguments(code)) {
+    if (/\b(?:fromCharCode|chr)\s*\(/.test(arg) && constructedCommands(arg).length === 0) return true;
   }
   return false;
 }
@@ -2141,7 +2174,8 @@ function checkInterpreterHttp(code) {
   if (!/\b(?:fetch|urlopen|requests\.(?:post|put|patch|delete)|http\.request|https\.request)\b/i.test(text) && !/\bmethod\s*[:=]\s*['"](?:POST|PUT|PATCH|DELETE)/i.test(text)) return null;
   if (/pulls\/[^/\s'"]+\/merge|\/merges\b|mergePullRequest/.test(text)) return REASONS.prMerge;
   if (/branches\/[^/\s'"]+\/protection|\/rulesets\b/.test(text)) return REASONS.protection;
-  if (/\/(?:issues|pulls)\/\d+(?:\/labels)?\b/.test(text) && labelBodyAddsApproved(text)) return REASONS.approve;
+  const labelUrl = /(?:https?:\/\/\S+)?\/(?:issues|pulls)\/\d+\/labels\b/.exec(text)?.[0] ?? '';
+  if (/\/(?:issues|pulls)\/\d+(?:\/labels)?\b/.test(text) && labelBodyAddsApproved(text, labelUrl)) return REASONS.approve;
   if (/\/(?:issues|pulls)\/\d+/.test(text) && /[$`]/.test(text) && /labels/i.test(text)) return REASONS.unresolved;
   return null;
 }
@@ -2296,19 +2330,34 @@ function hookGuardName(full) {
   return /(?:^|\/)\.cursor\/hooks\.json$/.test(full) || /(?:^|\/)\.cursor\/hooks(?:\/|$)/.test(full);
 }
 
-function hookGuardInode(full, ctx) {
-  let stat;
-  try { stat = statSync(full); } catch { return false; }
-  const names = [resolvePath(ctx.cwd, '.cursor/hooks.json')];
-  const dir = resolvePath(ctx.cwd, '.cursor/hooks');
+function guardFiles(root) {
+  const names = [path.join(root, '.cursor', 'hooks.json')];
+  const dir = path.join(root, '.cursor', 'hooks');
   try {
     for (const name of readdirSync(dir)) names.push(path.join(dir, name));
   } catch { /* The guard directory may be absent in a scratch checkout. */ }
-  for (const name of names) {
-    try {
-      const other = statSync(name);
-      if (other.dev === stat.dev && other.ino === stat.ino) return true;
-    } catch { /* A missing guard file cannot share this inode. */ }
+  return names;
+}
+
+function hookGuardInode(full, ctx) {
+  let stat;
+  try { stat = statSync(full); } catch { return false; }
+  const seen = new Set();
+  for (const start of [ctx.cwd, process.cwd(), path.dirname(full)]) {
+    let dir = resolvePath(ctx.cwd || process.cwd(), start || '.');
+    for (let depth = 0; depth < 16; depth += 1) {
+      if (seen.has(dir)) break;
+      seen.add(dir);
+      for (const name of guardFiles(dir)) {
+        try {
+          const other = statSync(name);
+          if (other.dev === stat.dev && other.ino === stat.ino) return true;
+        } catch { /* A missing guard file cannot share this inode. */ }
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
   }
   return false;
 }
@@ -2345,6 +2394,8 @@ function copyTargetDirectory(raw) {
     if (word === '-t' || word === '--target-directory') return raw[i + 1] ?? '';
     if (word.startsWith('--target-directory=')) return word.slice('--target-directory='.length);
     if (/^-t.+/.test(word)) return word.slice(2);
+    if (/^-[^-]*t$/.test(word)) return raw[i + 1] ?? '';
+    if (/^-[^-]*t.+/.test(word)) return word.replace(/^-[^-]*t/, '');
   }
   return '';
 }
@@ -2359,7 +2410,10 @@ function checkHookWrite(raw, cmd, ctx) {
     if (hookGuardPath(out, ctx)) return REASONS.hookWrite;
     if (/[$`]/.test(out) && /\.cursor\/hooks/.test(out)) return REASONS.hookWrite;
   }
-  const words = unwrap(raw);
+  const found = { calls: [], alternates: [] };
+  const words = unwrap(raw, found);
+  let writeCtx = ctx;
+  if (found.chdir && !/[$`]/.test(found.chdir)) writeCtx = { ...ctx, cwd: resolvePath(ctx.cwd, found.chdir) };
   const name = commandName(words[0] ?? '');
   const operands = words.slice(1).filter((word) => !word.startsWith('-'));
   if (['cp', 'mv', 'rm', 'tee', 'install', 'truncate', 'dd', 'ln', 'link'].includes(name)) {
@@ -2369,22 +2423,22 @@ function checkHookWrite(raw, cmd, ctx) {
       : operands;
     if (name === 'dd') {
       const dest = words.find((word) => word.startsWith('of='));
-      if (dest && hookGuardPath(dest.slice(3), ctx)) return REASONS.hookWrite;
-    } else if (targets.some((file) => hookGuardPath(file, ctx))) return REASONS.hookWrite;
+      if (dest && hookGuardPath(dest.slice(3), writeCtx)) return REASONS.hookWrite;
+    } else if (targets.some((file) => hookGuardPath(file, writeCtx))) return REASONS.hookWrite;
   }
-  if (inPlaceEdit(name, words) && operands.some((file) => hookGuardPath(file, ctx))) return REASONS.hookWrite;
-  if (['rsync', 'tar', 'patch', 'unzip'].includes(name) && words.some((word) => hookGuardPath(word.replace(/^-C/, ''), ctx) || /(?:^|\/)\.cursor\/hooks(?:\.json|\/|$)/.test(word))) {
+  if (inPlaceEdit(name, words) && operands.some((file) => hookGuardPath(file, writeCtx))) return REASONS.hookWrite;
+  if (['rsync', 'tar', 'patch', 'unzip'].includes(name) && words.some((word) => hookGuardPath(word.replace(/^-C/, ''), writeCtx) || /(?:^|\/)\.cursor\/hooks(?:\.json|\/|$)/.test(word))) {
     return REASONS.hookWrite;
   }
   if (name === 'git' && words.includes('apply')) {
     for (const word of words.slice(words.indexOf('apply') + 1)) {
       if (word.startsWith('-')) {
-        if (hookGuardPath(word.replace(/^--directory=/, ''), ctx)) return REASONS.hookWrite;
+        if (hookGuardPath(word.replace(/^--directory=/, ''), writeCtx)) return REASONS.hookWrite;
         continue;
       }
-      if (hookGuardPath(word, ctx)) return REASONS.hookWrite;
+      if (hookGuardPath(word, writeCtx)) return REASONS.hookWrite;
       try {
-        const patch = readFileSync(resolvePath(ctx.cwd, word), 'utf8');
+        const patch = readFileSync(resolvePath(writeCtx.cwd, word), 'utf8');
         if (/\.cursor\/hooks(?:\.json|\/)/.test(patch)) return REASONS.hookWrite;
       } catch { /* An unreadable patch is checked again if a later path names the guard. */ }
     }
@@ -2392,9 +2446,23 @@ function checkHookWrite(raw, cmd, ctx) {
   return null;
 }
 
+function patchTargets(text) {
+  const targets = [];
+  for (const match of String(text).matchAll(/^\*\*\* (?:Update|Add|Delete) File:\s*(.+)$/gm)) targets.push(match[1].trim());
+  for (const match of String(text).matchAll(/^\+\+\+\s+(?:[ab]\/)?(.+)$/gm)) targets.push(match[1].trim());
+  return targets;
+}
+
+function mcpReadOnly(input) {
+  const blob = JSON.stringify(input ?? {});
+  const readAction = /"(?:action|operation|method|mode)"\s*:\s*"(?:read|get|list|fetch|search)"/i.test(blob);
+  const writeField = /"(?:contents|content|new_string|patch|diff)"\s*:/.test(blob);
+  return readAction && !writeField;
+}
+
 export function checkHookEdit(input = {}) {
   const tool = String(input.tool_name || '');
-  if (/^(read|grep|glob|search|listdir|fetch)|shell|bash|terminal/i.test(tool)) return null;
+  if (/^(read|grep|glob|search|listdir|fetch|shell|bash|zsh|terminal|run_terminal_cmd)$/i.test(tool)) return null;
   if (!/write|edit|replace|delete|patch|notebook|apply|mcp/i.test(tool)) return null;
   const found = [];
   const walk = (value) => {
@@ -2407,8 +2475,14 @@ export function checkHookEdit(input = {}) {
   };
   walk(input.tool_input ?? input);
   const cwd = input.cwd || process.cwd();
+  if (/mcp/i.test(tool) && mcpReadOnly(input.tool_input ?? input)) return null;
+  if (/patch|apply/i.test(tool)) {
+    const targets = found.flatMap((file) => patchTargets(file));
+    if (targets.some((file) => hookGuardPath(file, { cwd }))) return REASONS.hookWrite;
+    if (targets.length) return null;
+  }
   if (found.some((file) => hookGuardPath(file, { cwd }))) return REASONS.hookWrite;
-  if (/patch|apply|mcp/i.test(tool) && found.some((file) => /(?:^|[\s"'`:])(?:\.\/)?\.cursor\/hooks(?:\.json\b|\/)/.test(file))) return REASONS.hookWrite;
+  if (/mcp/i.test(tool) && found.some((file) => /(?:^|[\s"'`:])(?:\.\/)?\.cursor\/hooks(?:\.json\b|\/)/.test(file))) return REASONS.hookWrite;
   return null;
 }
 

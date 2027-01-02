@@ -1359,6 +1359,36 @@ test('constructed launches, awk aliases, and remaining hook writes stay blocked'
   assert.equal(checkHookEdit({ tool_name: 'Read', cwd: caller, tool_input: { path: '.cursor/hooks/policy.mjs' } }), null);
 });
 
+test('constructed launches, label arrays, and hook destinations stay classified', () => {
+  const caller = mkdtempSync(join(scratch, 'review-gaps-'));
+  mkdirSync(join(caller, '.cursor', 'hooks'), { recursive: true });
+  writeFileSync(join(caller, '.cursor', 'hooks', 'policy.mjs'), 'guard\n');
+  writeFileSync(join(caller, 'notes.txt'), 'ordinary\n');
+  linkSync(join(caller, '.cursor', 'hooks', 'policy.mjs'), join(caller, 'hard.mjs'));
+  const feature = { cwd: caller, resolve: () => ({ branch: 'agent/issue-7-demo', upstream: '' }) };
+  const elsewhere = { cwd: tmpdir(), resolve: () => ({ branch: 'agent/issue-7-demo', upstream: '' }) };
+  const hi = [...'echo hi'].map((ch) => ch.charCodeAt(0)).join(',');
+  const codes = [...PUSH_MAIN].map((ch) => ch.charCodeAt(0)).join(',');
+  assert.equal(checkShell('node -e "require(\'child_process\').exec' + 'Sync(String.fromCharCode(' + hi + '))"', feature), null);
+  assert.equal(checkShell('node -e "require(\'child_process\').exec' + 'Sync(String.fromCharCode(' + codes + '))"', feature), REASONS.pushMain);
+  assert.equal(checkShell('python3 -c "import ' + 'subprocess; codes=[' + codes + ']; ' + 'subprocess.' + 'run(\'\'.join(chr(c) for c in codes), shell=True)"', feature), REASONS.unresolved);
+  assert.equal(checkShell('curl -X POST https://api.github.com/repos/synthetic/repo/issues/7/labels -d \'["approved"]\'', feature), REASONS.approve);
+  assert.equal(checkShell('curl -X POST https://api.github.com/repos/synthetic/repo/issues/7/labels -d \'["documentation"]\'', feature), null);
+  assert.equal(checkShell('curl -X PATCH https://api.github.com/repos/synthetic/repo/issues/7 -d \'{"title":"approved plan"}\'', feature), null);
+  assert.equal(checkShell('cp -rt .cursor/hooks notes.txt', feature), REASONS.hookWrite);
+  assert.equal(checkShell('cp -t .cursor/hooks notes.txt', feature), REASONS.hookWrite);
+  assert.equal(checkShell('sudo -D .cursor/hooks cp ../../notes.txt policy.mjs', feature), REASONS.hookWrite);
+  assert.equal(checkShell('env -C .cursor/hooks cp ../../notes.txt policy.mjs', feature), REASONS.hookWrite);
+  assert.equal(checkShell('echo x > ' + join(caller, 'hard.mjs'), elsewhere), REASONS.hookWrite);
+  assert.equal(checkShell('echo x > notes.txt', feature), null);
+  assert.equal(checkHookEdit({ tool_name: 'CallMcpTool', cwd: caller, tool_input: { path: '.cursor/hooks/policy.mjs', action: 'read' } }), null);
+  assert.equal(checkHookEdit({ tool_name: 'CallMcpTool', cwd: caller, tool_input: { path: '.cursor/hooks/policy.mjs', contents: 'x' } }), REASONS.hookWrite);
+  assert.equal(checkHookEdit({ tool_name: 'ApplyPatch', cwd: caller, tool_input: { patch: '*** Update File: docs/note.md\nmention .cursor/hooks/policy.mjs in prose' } }), null);
+  assert.equal(checkHookEdit({ tool_name: 'ApplyPatch', cwd: caller, tool_input: { patch: '*** Update File: .cursor/hooks/policy.mjs' } }), REASONS.hookWrite);
+  assert.equal(checkHookEdit({ tool_name: 'WriteShellConfig', cwd: caller, tool_input: { path: '.cursor/hooks/policy.mjs' } }), REASONS.hookWrite);
+  assert.equal(checkHookEdit({ tool_name: 'Write', cwd: caller, tool_input: { path: '.cursor/hooks/policy.mjs' } }), REASONS.hookWrite);
+});
+
 test('label files and HTTP secret expansions stay blocked', () => {
   const caller = mkdtempSync(join(scratch, 'label-body-'));
   writeFileSync(join(caller, 'labels.json'), JSON.stringify({ labels: ['approved'] }));
