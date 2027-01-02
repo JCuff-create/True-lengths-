@@ -390,6 +390,17 @@ The security reviewer reported two Medium findings on `988fa82` that `33c2264` d
 | `tar xf`, symlink archive members, `bsdtar`, `7z`, and `cpio` skipped the extract check. | Medium | Dash-less tar extracts are inspected. A symlink member is denied. `7z` and `cpio` extracts into the repository are denied. |
 | An MCP write with a decoy `action: read` skipped the hook edit guard. | Medium | A read action is ignored when the payload also carries `text`, `data`, `body`, or `value`. |
 
+## Root extracts, archive operands, wrapper checkouts, and copied scripts (2027-01-02)
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| `git reset --hard` and `git stash pop` or `apply` were still allowed on `73320d0`. | Medium | Already denied in `8f40615`. Rechecked on the follow-up head. |
+| `cd .cursor` or `git -C .cursor` then restoring `.` was reported as allowed. | High | Not reproduced. Those restores are denied because the changed directory is applied before the guard path is checked. |
+| An extract destination of `/`, or an absolute archive member extracted outside the repository, skipped the member check. | High | `/` is treated as an ancestor of the guard files. Absolute members and `-P` extracts are checked against those files. |
+| `tar -f` was parsed as an rsync value option, so a safe `tar -x -f` extract was denied. | Medium | Tar and unzip archive names are read with their own option rules. A safe `tar -x -f` extract stays allowed. |
+| An assigned `sudo -D` or `env -C` directory was not applied before a later `git checkout` or `git restore`. | High | The assigned directory is expanded before the git path check. An unresolved directory denies the checkout or restore. |
+| `cp payload.sh run.sh && bash run.sh` skipped the script check because `run.sh` did not exist yet. | Medium | A missing launched script is inspected from the earlier same-line copy, move, or install source. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.

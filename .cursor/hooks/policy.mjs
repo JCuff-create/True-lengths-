@@ -711,8 +711,24 @@ function checkScriptFile(file, ctx, depth, shareVars = false) {
     const next = shareVars ? { ...ctx, fromScript: true } : { ...copyCtx(ctx), fromScript: true };
     return checkShell(text, next, depth + 1);
   } catch {
+    const source = copiedScriptSource(file, ctx);
+    if (source && source !== file) return checkScriptFile(source, ctx, depth, shareVars);
     return null;
   }
+}
+
+function copiedScriptSource(file, ctx) {
+  const base = String(file).split('/').pop();
+  for (const cmd of ctx.line ?? []) {
+    if (cmd === ctx.current) break;
+    const words = unwrap(cmd.words ?? []);
+    const name = commandName(words[0] ?? '');
+    if (!['cp', 'mv', 'install'].includes(name)) continue;
+    const operands = words.slice(1).filter((word) => !word.startsWith('-'));
+    const dest = operands.at(-1) ?? '';
+    if (dest === file || dest.split('/').pop() === base) return operands[0] ?? '';
+  }
+  return '';
 }
 
 function readScriptText(file, ctx) {
@@ -1176,6 +1192,7 @@ function checkGit(args, ctx, depth = 0) {
     if (names[0] === 'HEAD' && names[1]) ctx.branch = names[1].replace(/^refs\/heads\//, '');
   }
   if (sub === 'checkout' || sub === 'restore' || sub === 'switch') {
+    if (local.cwdUnknown) return REASONS.hookWrite;
     const files = rest.includes('--') ? rest.slice(rest.indexOf('--') + 1) : rest.filter((arg) => !arg.startsWith('-'));
     if (files.some((file) => hookGuardPath(file, local) || destinationTouchesGuard(file, local))) return REASONS.hookWrite;
   }
@@ -2493,7 +2510,8 @@ function destinationTouchesGuard(dest, ctx) {
   if (hookGuardPath(full, ctx) || hookGuardName(full)) return true;
   const hooks = resolvePath(ctx.cwd, '.cursor/hooks');
   const config = resolvePath(ctx.cwd, '.cursor/hooks.json');
-  return hooks === full || hooks.startsWith(full + path.sep) || config === full || config.startsWith(full + path.sep);
+  const prefix = full.endsWith(path.sep) ? full : full + path.sep;
+  return hooks === full || hooks.startsWith(prefix) || config === full || config.startsWith(prefix);
 }
 
 function listedMembers(name, file, ctx) {
@@ -2535,6 +2553,32 @@ function rsyncOperands(words) {
   return operands;
 }
 
+function tarArchiveName(words) {
+  for (let i = 1; i < words.length; i += 1) {
+    const word = words[i];
+    if (word === '-f' || word === '--file') return words[i + 1] ?? '';
+    if (word.startsWith('--file=')) return word.slice('--file='.length);
+    if (/^-[^-]*f$/.test(word)) return words[i + 1] ?? '';
+    if (/^-[^-]*f.+/.test(word)) return word.replace(/^-[^-]*f/, '');
+  }
+  if (words[1] && /^[A-Za-z]+$/.test(words[1])) return words[2] ?? '';
+  return words.slice(1).find((word) => !word.startsWith('-')) ?? '';
+}
+
+function unzipArchiveName(words) {
+  for (let i = 1; i < words.length; i += 1) {
+    const word = words[i];
+    if (word === '-d') { i += 1; continue; }
+    if (word.startsWith('-')) continue;
+    return word;
+  }
+  return '';
+}
+
+function archiveKeepsAbsoluteNames(words) {
+  return words.some((word) => word === '-P' || word === '--absolute-names' || /^-[^-]*P/.test(word));
+}
+
 function tarExtracts(words) {
   return words.some((word) => word === '--extract' || word === '--get' || /^-[^-]*x/.test(word) || /^[A-Za-z]*x[A-Za-z]*$/.test(word));
 }
@@ -2569,19 +2613,19 @@ function checkArchiveWrite(name, words, ctx) {
   } else if (name === 'cpio') {
     dest = '.';
   } else dest = operands.at(-1) ?? '.';
-  if (!destinationTouchesGuard(dest, ctx)) return null;
+  const inspectAnywhere = name === 'tar' && archiveKeepsAbsoluteNames(words);
+  if (!inspectAnywhere && !destinationTouchesGuard(dest, ctx)) return null;
   if (name === 'rsync') {
     const source = operands[0] ?? '';
     if (!source || sourceWritesGuard(source, dest, ctx)) return REASONS.hookWrite;
     return null;
   }
-  const mode = name === 'tar' && words[1] && /^[A-Za-z]+$/.test(words[1]) ? words[1] : '';
-  const archive = operands.find((word) => word !== dest && word !== mode && word !== 'x' && word !== 'e') ?? '';
+  const archive = name === 'tar' ? tarArchiveName(words) : name === 'unzip' ? unzipArchiveName(words) : operands.find((word) => word !== dest && word !== 'x' && word !== 'e') ?? '';
   if (name === '7z' || name === 'cpio') return REASONS.hookWrite;
   const members = archive ? listedMembers(name, archive, ctx) : null;
   if (!members) return REASONS.hookWrite;
   if (archiveHasLink(name, archive, ctx)) return REASONS.hookWrite;
-  if (members.some((member) => hookGuardPath(path.join(dest, member), ctx))) return REASONS.hookWrite;
+  if (members.some((member) => hookGuardPath(path.isAbsolute(member) ? member : path.join(dest, member), ctx) || member.split('/').includes('..') && hookGuardPath(path.resolve(dest, member), ctx))) return REASONS.hookWrite;
   return null;
 }
 
@@ -2652,8 +2696,9 @@ function checkCommand(raw, cmd, ctx, depth) {
   }
   if (found.tooDeep) return 'Command nesting is too deep to inspect.';
   if (found.chdir !== undefined) {
-    if (!found.chdir || /[$`]/.test(found.chdir)) ctx = { ...ctx, cwdUnknown: true, branch: null };
-    else ctx = { ...ctx, cwd: resolvePath(ctx.cwd, found.chdir), branch: null };
+    const dir = /[$`]/.test(found.chdir) ? expandGuardedVerb(found.chdir, ctx) : found.chdir;
+    if (!dir) ctx = { ...ctx, cwdUnknown: true, branch: null };
+    else ctx = { ...ctx, cwd: resolvePath(ctx.cwd, dir), branch: null };
   }
   for (const { call, scriptShell } of found.calls) {
     const reason = checkShell(call, { ...ctx }, depth + 1)

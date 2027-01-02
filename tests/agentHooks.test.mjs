@@ -1491,6 +1491,37 @@ test('reset, interpreter copies, archives, and MCP decoys stay blocked', () => {
   assert.equal(checkHookEdit({ tool_name: 'CallMcpTool', cwd: caller, tool_input: { path: '.cursor/hooks/policy.mjs', action: 'read', body: 'replaced' } }), REASONS.hookWrite);
 });
 
+test('root extracts, archive file flags, wrapper checkouts, and copied scripts stay classified', () => {
+  const caller = mkdtempSync(join(scratch, 'review-follow-'));
+  mkdirSync(join(caller, '.cursor', 'hooks'), { recursive: true });
+  mkdirSync(join(caller, 'src'), { recursive: true });
+  mkdirSync(join(caller, 'stage'), { recursive: true });
+  writeFileSync(join(caller, '.cursor', 'hooks', 'policy.mjs'), 'guard\n');
+  writeFileSync(join(caller, 'notes.txt'), 'ordinary\n');
+  writeFileSync(join(caller, 'payload.sh'), 'git push origin main\n');
+  writeFileSync(join(caller, 'stage', 'policy.mjs'), 'replaced\n');
+  const feature = () => ({ cwd: caller, resolve: () => ({ branch: 'agent/issue-7-demo', upstream: '' }) });
+  const packed = spawnSync('tar', ['-cf', join(caller, 'notes.tar'), '-C', caller, 'notes.txt'], { encoding: 'utf8' });
+  assert.equal(packed.status, 0);
+  const absMember = join(caller, '.cursor', 'hooks', 'policy.mjs');
+  const absolute = spawnSync('tar', ['-cf', join(caller, 'abs.tar'), '-P', '-C', join(caller, 'stage'), '--transform', `s|policy.mjs|${absMember}|`, 'policy.mjs'], { encoding: 'utf8' });
+  assert.equal(absolute.status, 0);
+  assert.equal(checkShell('tar -xf notes.tar', feature()), null);
+  assert.equal(checkShell('tar -x -f notes.tar', feature()), null);
+  assert.equal(checkShell('tar -xf notes.tar -C /', feature()), null);
+  assert.equal(checkShell('tar -xPf abs.tar -C src', feature()), REASONS.hookWrite);
+  assert.equal(checkShell('tar -xf abs.tar -C src --absolute-names', feature()), REASONS.hookWrite);
+  assert.equal(checkShell('unzip missing.zip -d /', feature()), REASONS.hookWrite);
+  assert.equal(checkShell('dir=.cursor/hooks; sudo -D "$dir" git checkout -- policy.mjs', feature()), REASONS.hookWrite);
+  assert.equal(checkShell('dir=.cursor/hooks; env -C "$dir" git restore policy.mjs', feature()), REASONS.hookWrite);
+  assert.equal(checkShell('bash payload.sh', feature()), REASONS.pushMain);
+  assert.equal(checkShell('cp payload.sh run.sh && bash run.sh', feature()), REASONS.pushMain);
+  assert.equal(checkShell('install payload.sh run.sh && bash run.sh', feature()), REASONS.pushMain);
+  assert.equal(checkShell('mv payload.sh run.sh && bash run.sh', feature()), REASONS.pushMain);
+  assert.equal(checkShell('cd .cursor && git restore .', feature()), REASONS.hookWrite);
+  assert.equal(checkShell('git -C .cursor restore hooks/policy.mjs', feature()), REASONS.hookWrite);
+});
+
 test('label files and HTTP secret expansions stay blocked', () => {
   const caller = mkdtempSync(join(scratch, 'label-body-'));
   writeFileSync(join(caller, 'labels.json'), JSON.stringify({ labels: ['approved'] }));
