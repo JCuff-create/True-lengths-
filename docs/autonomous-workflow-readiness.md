@@ -333,6 +333,25 @@ The security reviewer reported two Medium findings on `988fa82` that `33c2264` d
 | A curl config `@file` reference was not followed. | High | The referenced file is read before a labels or GraphQL write is allowed. |
 | Hook scripts could be replaced from the workspace. | High | `preToolUse` and the shell hook deny writes to the guard hook files. |
 
+## Hook aliases, wrapped writes, and label text (2027-01-02)
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| A labels body treated `@name` as a curl config file. | Medium | `@file` is followed only for a curl config. A documentation label whose text mentions `@name` stays allowed. |
+| A symlink or hard link write skipped the hook path check. | High | The destination is resolved, and a matching inode under the guard files is denied. |
+| `cp -t` and `--target-directory` skipped the hook guard. | High | The target directory is the destination. |
+| `sudo cp` and other wrappers skipped the hook write check. | High | The write tool is classified after wrappers are removed. |
+| `gh $(printf api)` skipped the API write checks. | High | An expanded `api` verb is checked as `gh api`. |
+| A decoder on an earlier line escaped the opaque launch denial. | High | A launcher that runs an earlier decoded value is checked when that payload is a literal, and denied when the payload cannot be read. |
+| `perl -pi` skipped the in-place hook guard. | High | A short flag cluster that contains `i` is treated as an in-place edit. |
+| A bare `Reflect.get(process, "env")` dump stayed allowed. | Medium | That bare dump is denied. A named non-secret property stays allowed. |
+| An issue label update was denied when the title contained `approved`. | Medium | Only the labels value is checked for the `approved` label. |
+| An interpreter could open a guard hook file for writing. | High | A literal write to a guard hook path is denied. |
+| Constructed interpreter commands skipped inspection. | High | Literal `chr` and `fromCharCode` payloads are reconstructed and checked. A launcher that builds the payload without a literal code list is denied. |
+| Hook writes through `rsync`, `tar`, `patch`, `git apply`, and patch or MCP edits skipped the guard. | High | Those writes are denied when the destination or patch names a guard hook file. Reads stay allowed. |
+| `mawk` and `nawk` skipped the awk program check. | High | Those names are inspected the same way as `awk`. |
+| `__import__('os').environ` and awk `ENVIRON` skipped the secret check. | Medium | A secret-named read through those forms is denied. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.
