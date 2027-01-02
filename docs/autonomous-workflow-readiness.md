@@ -364,6 +364,10 @@ The security reviewer reported two Medium findings on `988fa82` that `33c2264` d
 | A write tool whose name contained `shell` skipped the hook edit guard. | Medium | Only the shell tool names themselves are skipped. |
 | A hard-link write was missed after the shell changed directory. | Medium | The inode is compared with guard files found from the current directory, the hook directory, and the destination's parents. |
 | `sudo -D` and `env -C` resolved a relative hook write against the original directory. | Medium | The destination is resolved in the directory those wrappers select. |
+| `gh issue create --label approved` and a JSON unicode escape skipped the approval check. | High | `--label`, `-l`, and decoded `\uXXXX` label values are checked. A documentation label stays allowed. |
+| `gh alias set` and an unknown `gh` command skipped the merge and push checks. | High | Alias writes are denied, and an unknown `gh` command is denied because it cannot be inspected. |
+| Archive extracts, `rsync` into the repository, and `git checkout` or `git restore` could replace a guard hook file. | High | Those writes are denied when the destination can replace a guard hook file. Listing an archive stays allowed. |
+| `create_file` and `put_file` skipped the hook edit guard. | Medium | Any tool that names a guard hook path is denied unless it is a read. |
 
 ## Remaining blockers
 

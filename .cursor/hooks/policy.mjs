@@ -1174,6 +1174,10 @@ function checkGit(args, ctx, depth = 0) {
     }
     if (names[0] === 'HEAD' && names[1]) ctx.branch = names[1].replace(/^refs\/heads\//, '');
   }
+  if (sub === 'checkout' || sub === 'restore' || sub === 'switch') {
+    const files = rest.includes('--') ? rest.slice(rest.indexOf('--') + 1) : rest.filter((arg) => !arg.startsWith('-'));
+    if (files.some((file) => hookGuardPath(file, local))) return REASONS.hookWrite;
+  }
   if (sameCheckout && (sub === 'checkout' || sub === 'switch')) {
     const flag = rest.findIndex((a) => ['-b', '-B', '-c', '-C', '--create', '--orphan'].includes(a));
     const target = flag >= 0 ? rest[flag + 1] : rest.find((a) => !a.startsWith('-'));
@@ -1598,7 +1602,7 @@ function addsApprovedLabel(args) {
 
 /** True only when `approved` is a label value, not a word in a title or body. */
 function labelBodyAddsApproved(text, endpoint = '') {
-  const body = String(text).replace(/\\"/g, '"').replace(/\\'/g, "'");
+  const body = String(text).replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16))).replace(/\\"/g, '"').replace(/\\'/g, "'");
   for (const match of body.matchAll(/["']?labels["']?\s*:\s*(\[[^\]]*\]|"[^"]*"|'[^']*')/gi)) {
     if (/(^|[\[,\s"'])approved($|[\]\s,"'])/i.test(match[1])) return true;
   }
@@ -1636,9 +1640,16 @@ function checkGh(args, cmd, ctx) {
     action = expanded;
   }
   if (group === 'pr' && action === 'merge') return REASONS.prMerge;
+  if (group === 'alias' && action && action !== 'list') return REASONS.gitOverride;
+  if (group === 'config' && args.some((arg) => /^aliases\./i.test(arg) || arg === 'set' && args.some((item) => /^aliases\./i.test(item)))) return REASONS.gitOverride;
+  const knownGh = new Set(['alias', 'api', 'attestation', 'auth', 'browse', 'cache', 'codespace', 'completion', 'config', 'extension', 'gist', 'gpg-key', 'help', 'issue', 'label', 'org', 'pr', 'preview', 'project', 'release', 'repo', 'ruleset', 'run', 'search', 'secret', 'ssh-key', 'status', 'variable', 'workflow']);
+  if (group && !knownGh.has(group)) return uninspectableCommand(ctx);
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
-    const label = arg === '--add-label' || arg === '--remove-label' ? args[i + 1] ?? '' : arg.startsWith('--add-label=') ? arg.slice(12) : '';
+    const label = arg === '--add-label' || arg === '--remove-label' || arg === '--label' || arg === '-l' ? args[i + 1] ?? ''
+      : arg.startsWith('--add-label=') ? arg.slice(12)
+      : arg.startsWith('--label=') ? arg.slice(8)
+      : /^-l.+/.test(arg) ? arg.slice(2) : '';
     if (!label || arg === '--remove-label') continue;
     let name = label;
     if (/[$`]/.test(name)) {
@@ -1646,7 +1657,7 @@ function checkGh(args, cmd, ctx) {
       if (expanded === null) return uninspectableCommand(ctx);
       name = expanded;
     }
-    if (/^approved$/i.test(name)) return REASONS.approve;
+    if (name.split(',').some((part) => /^approved$/i.test(part.trim()))) return REASONS.approve;
   }
   if (addsApprovedLabel(args)) return REASONS.approve;
   if (group === 'auth' && (action === 'token' || args.some((a) => a === '-t' || a.startsWith('--show-token')))) return REASONS.secret;
@@ -2430,8 +2441,15 @@ function checkHookWrite(raw, cmd, ctx) {
   if (['rsync', 'tar', 'patch', 'unzip'].includes(name) && words.some((word) => hookGuardPath(word.replace(/^-C/, ''), writeCtx) || /(?:^|\/)\.cursor\/hooks(?:\.json|\/|$)/.test(word))) {
     return REASONS.hookWrite;
   }
+  const archiveWrite = checkArchiveWrite(name, words, writeCtx);
+  if (archiveWrite) return archiveWrite;
   if (name === 'git' && words.includes('apply')) {
-    for (const word of words.slice(words.indexOf('apply') + 1)) {
+    let applyDir = '';
+    const applyArgs = words.slice(words.indexOf('apply') + 1);
+    for (let i = 0; i < applyArgs.length; i += 1) {
+      const word = applyArgs[i];
+      if (word === '--directory') { applyDir = applyArgs[i + 1] ?? ''; continue; }
+      if (word.startsWith('--directory=')) { applyDir = word.slice('--directory='.length); continue; }
       if (word.startsWith('-')) {
         if (hookGuardPath(word.replace(/^--directory=/, ''), writeCtx)) return REASONS.hookWrite;
         continue;
@@ -2440,9 +2458,72 @@ function checkHookWrite(raw, cmd, ctx) {
       try {
         const patch = readFileSync(resolvePath(writeCtx.cwd, word), 'utf8');
         if (/\.cursor\/hooks(?:\.json|\/)/.test(patch)) return REASONS.hookWrite;
+        if (applyDir && patchTargets(patch).some((file) => hookGuardPath(path.join(applyDir, file.replace(/^[ab]\//, '')), writeCtx))) return REASONS.hookWrite;
       } catch { /* An unreadable patch is checked again if a later path names the guard. */ }
     }
   }
+  return null;
+}
+
+function destinationTouchesGuard(dest, ctx) {
+  const full = resolvePath(ctx.cwd, dest || '.');
+  if (hookGuardPath(full, ctx) || hookGuardName(full)) return true;
+  const hooks = resolvePath(ctx.cwd, '.cursor/hooks');
+  const config = resolvePath(ctx.cwd, '.cursor/hooks.json');
+  return hooks === full || hooks.startsWith(full + path.sep) || config === full || config.startsWith(full + path.sep);
+}
+
+function listedMembers(name, file, ctx) {
+  const full = resolvePath(ctx.cwd, file);
+  const bin = name === 'tar' ? 'tar' : 'unzip';
+  const args = name === 'tar' ? ['-tf', full] : ['-Z1', full];
+  const result = spawnSync(bin, args, { encoding: 'utf8', timeout: 2000 });
+  if (result.status !== 0) return null;
+  return result.stdout.split('\n').map((line) => line.trim()).filter(Boolean);
+}
+
+function sourceWritesGuard(source, dest, ctx) {
+  const root = resolvePath(ctx.cwd, source);
+  const stack = [root];
+  for (let seen = 0; stack.length && seen < 200; seen += 1) {
+    const current = stack.pop();
+    let entries = [];
+    try { entries = readdirSync(current, { withFileTypes: true }); } catch { return true; }
+    for (const entry of entries) {
+      const next = path.join(current, entry.name);
+      const mapped = path.join(resolvePath(ctx.cwd, dest || '.'), path.relative(root, next));
+      if (hookGuardPath(mapped, ctx)) return true;
+      if (entry.isDirectory()) stack.push(next);
+    }
+  }
+  return stack.length > 0;
+}
+
+function checkArchiveWrite(name, words, ctx) {
+  if (name === 'tar' && !words.some((word) => word === '--extract' || word === '--get' || /^-[^-]*x/.test(word))) return null;
+  if (name === 'unzip' && words.some((word) => word === '-l' || word === '-Z' || word === '-v')) return null;
+  if (!['tar', 'unzip', 'rsync'].includes(name)) return null;
+  const operands = words.slice(1).filter((word) => !word.startsWith('-'));
+  let dest = '.';
+  if (name === 'tar') {
+    const at = words.findIndex((word) => word === '-C' || word === '--directory');
+    if (at >= 0) dest = words[at + 1] ?? '.';
+    const attached = words.find((word) => word.startsWith('--directory='));
+    if (attached) dest = attached.slice('--directory='.length);
+  } else if (name === 'unzip') {
+    const at = words.indexOf('-d');
+    if (at >= 0) dest = words[at + 1] ?? '.';
+  } else dest = operands.at(-1) ?? '.';
+  if (!destinationTouchesGuard(dest, ctx)) return null;
+  if (name === 'rsync') {
+    const source = operands[0] ?? '';
+    if (!source || sourceWritesGuard(source, dest, ctx)) return REASONS.hookWrite;
+    return null;
+  }
+  const archive = operands.find((word) => word !== dest) ?? '';
+  const members = archive ? listedMembers(name, archive, ctx) : null;
+  if (!members) return REASONS.hookWrite;
+  if (members.some((member) => hookGuardPath(path.join(dest, member), ctx))) return REASONS.hookWrite;
   return null;
 }
 
@@ -2463,7 +2544,6 @@ function mcpReadOnly(input) {
 export function checkHookEdit(input = {}) {
   const tool = String(input.tool_name || '');
   if (/^(read|grep|glob|search|listdir|fetch|shell|bash|zsh|terminal|run_terminal_cmd)$/i.test(tool)) return null;
-  if (!/write|edit|replace|delete|patch|notebook|apply|mcp/i.test(tool)) return null;
   const found = [];
   const walk = (value) => {
     if (!value) return;

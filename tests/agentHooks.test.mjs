@@ -1389,6 +1389,41 @@ test('constructed launches, label arrays, and hook destinations stay classified'
   assert.equal(checkHookEdit({ tool_name: 'Write', cwd: caller, tool_input: { path: '.cursor/hooks/policy.mjs' } }), REASONS.hookWrite);
 });
 
+test('label flags, gh aliases, archives, and unmatched writes stay blocked', () => {
+  const caller = mkdtempSync(join(scratch, 'security-review-'));
+  mkdirSync(join(caller, '.cursor', 'hooks'), { recursive: true });
+  mkdirSync(join(caller, 'staged', '.cursor', 'hooks'), { recursive: true });
+  writeFileSync(join(caller, '.cursor', 'hooks', 'policy.mjs'), 'guard\n');
+  writeFileSync(join(caller, 'staged', '.cursor', 'hooks', 'policy.mjs'), 'replaced\n');
+  writeFileSync(join(caller, 'notes.txt'), 'ordinary\n');
+  writeFileSync(join(caller, 'hook.patch'), '--- a/hooks/policy.mjs\n+++ b/hooks/policy.mjs\n');
+  const feature = { cwd: caller, resolve: () => ({ branch: 'agent/issue-7-demo', upstream: '' }) };
+  assert.equal(checkShell('gh issue create --title x --label approved', feature), REASONS.approve);
+  assert.equal(checkShell('gh issue create --title x -l approved', feature), REASONS.approve);
+  assert.equal(checkShell('gh pr create --title x --body y --label approved', feature), REASONS.approve);
+  assert.equal(checkShell('gh issue edit 7 --label approved', feature), REASONS.approve);
+  assert.equal(checkShell('gh issue create --title x --label documentation', feature), null);
+  assert.equal(checkShell('curl -X POST https://api.github.com/repos/synthetic/repo/issues/7/labels -d \'{"labels":["appro\\u0076ed"]}\'', feature), REASONS.approve);
+  assert.equal(checkShell('gh alias set wipe "pr view 1"', feature), REASONS.gitOverride);
+  assert.equal(checkShell('gh alias import aliases.yml', feature), REASONS.gitOverride);
+  assert.equal(checkShell('gh config set aliases.wipe "pr view 1"', feature), REASONS.gitOverride);
+  assert.equal(checkShell('gh alias list', feature), null);
+  assert.equal(checkShell('gh wipe', feature), REASONS.unresolved);
+  assert.equal(checkShell('gh pr view 1', feature), null);
+  assert.equal(checkShell('git checkout -- .cursor/hooks/policy.mjs', feature), REASONS.hookWrite);
+  assert.equal(checkShell('git restore --worktree -- .cursor/hooks/policy.mjs', feature), REASONS.hookWrite);
+  assert.equal(checkShell('git checkout HEAD -- .cursor/hooks/policy.mjs', feature), REASONS.hookWrite);
+  assert.equal(checkShell('git checkout agent/issue-7-demo', feature), null);
+  assert.equal(checkShell('git apply --directory=.cursor hook.patch', feature), REASONS.hookWrite);
+  assert.equal(checkShell('rsync -a staged/ ./', feature), REASONS.hookWrite);
+  assert.equal(checkShell('tar -xf missing.tar', feature), REASONS.hookWrite);
+  assert.equal(checkShell('unzip missing.zip -d .', feature), REASONS.hookWrite);
+  assert.equal(checkShell('tar -tf missing.tar', feature), null);
+  assert.equal(checkHookEdit({ tool_name: 'create_file', cwd: caller, tool_input: { path: '.cursor/hooks/policy.mjs' } }), REASONS.hookWrite);
+  assert.equal(checkHookEdit({ tool_name: 'put_file', cwd: caller, tool_input: { path: '.cursor/hooks/policy.mjs' } }), REASONS.hookWrite);
+  assert.equal(checkHookEdit({ tool_name: 'Read', cwd: caller, tool_input: { path: '.cursor/hooks/policy.mjs' } }), null);
+});
+
 test('label files and HTTP secret expansions stay blocked', () => {
   const caller = mkdtempSync(join(scratch, 'label-body-'));
   writeFileSync(join(caller, 'labels.json'), JSON.stringify({ labels: ['approved'] }));
