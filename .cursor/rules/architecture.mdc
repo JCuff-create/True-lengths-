@@ -1,0 +1,31 @@
+---
+description: Follow the existing True Lengths Salon OS application architecture
+alwaysApply: true
+---
+
+# Application architecture
+
+Follow the existing architecture. Extend current modules instead of introducing a parallel stack.
+
+## Runtime
+
+- Frontend: React 19, Vite, and TypeScript under `src/`. Entry points are `src/main.tsx` and `src/App.tsx`.
+- Backend: Express in `server.ts`, with trusted handlers in `src/server/`.
+- Local development: `npm run dev` starts Express and Vite together. Vite alone does not serve the API.
+- Production start: `npm start` serves the built app from `dist/`.
+- Shared types live in `src/types.ts`. Portal access lives in `src/lib/roles.ts`.
+
+## Trust boundaries
+
+- Roles are `customer`, `stylist`, and `owner`. Status is `active`, `pending`, or `disabled`.
+- Salon isolation uses explicit `salonId` membership. Do not infer a missing salon ID.
+- Browser clients use Firebase Auth, Firestore, and Storage. Privileged writes go through the Express API and the Admin SDK.
+- Keep authorization in the existing server handlers, `firestore.rules`, and `storage.rules`. Read the matching `docs/` note before changing a protected flow.
+- Secrets stay server-side. Never put a secret in a `VITE_` variable, browser code, Git, or chat.
+
+## Change rules
+
+- Match existing file layout, naming, and request/response patterns.
+- Do not replace Firebase, Express, or the current portal model unless the owner approved that migration.
+- Do not reintroduce local seed catalogs. `src/data/initialData.ts` is intentionally empty; live records come from Firestore.
+- Read `docs/ai-assistants.md`, `DEPLOYMENT.md`, and the relevant `docs/` files before changing local setup, AI, loyalty, notifications, or marketing.

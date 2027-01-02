@@ -140,7 +140,7 @@ Do not run restore, clean, or reset in the other checkouts. After this work is c
 
 - Firebase billing is unresolved. Production deploy, live index verification, and hosted listener checks were not run.
 - Production gift-card purchase stays disabled until a real payment processor is integrated.
-- `main` is unprotected. Required status checks are documented in `GITHUB_BRANCH_PROTECTION.md` and were not applied.
+- `main` is protected. It requires the `verify` and `security` checks and one approving review. See `GITHUB_BRANCH_PROTECTION.md`.
 - Legacy documents without `salonId` still need a reviewed dry-run against a non-production snapshot, then an approved live plan.
 - Existing avatar objects that still carry download tokens remain readable until those objects are rewritten.
 - Do not merge or deploy until `verify` and `security` pass on the pull request and integration is approved.

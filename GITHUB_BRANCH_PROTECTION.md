@@ -2,65 +2,67 @@
 
 Repository: `https://github.com/JCuff-create/True-lengths-`  
 Default branch: `main`  
-Inspected: 2026-12-19
+Inspected: 2026-12-30
 
-These settings were **not** changed. `main` is currently unprotected.
+`main` is protected by classic branch protection. These settings were inspected read-only and were not changed.
 
 ```text
 GET /repos/JCuff-create/True-lengths-/branches/main
-protected: false
+protected: true
+protection.required_status_checks.enforcement_level: everyone
 
-GET /repos/JCuff-create/True-lengths-/branches/main/protection
-404 Branch not protected
+GET /repos/JCuff-create/True-lengths-/rulesets
+[]
 ```
 
-## Workflows currently on `main`
+## Current settings
 
-| Workflow file | Trigger | Job name | Required today? |
+| Setting | Value |
+|---|---|
+| Required status checks | `verify` and `security`, both from GitHub Actions (app ID 15368) |
+| Require branches to be up to date before merging | On |
+| Required approving reviews | 1 |
+| Dismiss stale approvals when new commits are pushed | On |
+| Require approval of the most recent reviewable push | On |
+| Require review from code owners | Off |
+| Include administrators (`enforce_admins`) | On |
+| Push restrictions | None configured |
+| Allow force pushes | Off |
+| Allow deletions | Off |
+| Require signed commits | Off |
+| Require linear history | Off |
+| Require conversation resolution | Off |
+| Lock branch | Off |
+
+## Workflows on `main`
+
+| Workflow file | Trigger | Job name | Required? |
 |---|---|---|---|
-| `.github/workflows/ci.yml` | `pull_request`, push to `main` and `cursor/**` | `verify` | No. Latest `main` check-run named `verify` succeeded, but protection is off. |
-| `.github/workflows/skillspector.yml` | `pull_request` only when skill files change, plus `workflow_dispatch` | `scan` | No. Path filters mean this check does not run on every pull request. |
+| `.github/workflows/ci.yml` | `pull_request`; push to `main`, `cursor/**`, `security/**`, `feature/**` | `verify` | Yes |
+| `.github/workflows/security.yml` | `pull_request`; push to `main`, `cursor/**`, `security/**`, `feature/**` | `security` | Yes |
+| `.github/workflows/skillspector.yml` | `pull_request` only when skill files change; `workflow_dispatch` | `scan` | No |
 
-`Security` is **not** on `main` yet. It is added by this branch in `.github/workflows/security.yml`.
+Keep `scan` optional. SkillSpector runs only when skill paths change, so requiring it would block unrelated pull requests. Renaming the `verify` or `security` job would also block every merge.
 
-## Checks to require after this branch is pushed and the workflows have run once
+## Review requirement
 
-Require these status checks before merging into `main`:
+`JCuff-create` was the only collaborator at inspection time. GitHub does not let authors approve their own pull requests, and administrators are included in enforcement. A pull request authored by that account therefore needs approval from another account with write access.
 
-1. `verify` — GitHub Actions job from workflow `CI`
-2. `security` — GitHub Actions job from workflow `Security`
+## History
 
-Do **not** require `scan` as a global merge gate. SkillSpector runs only when skill paths change, so requiring it would block unrelated pull requests.
+| Date | Observed state |
+|---|---|
+| 2026-12-19 | `main` was unprotected. |
+| 2026-12-20 | `verify` and `security` were required, with zero approving reviews (finding IA-14). |
+| 2026-12-30 | One approving review, stale-approval dismissal, and last-push approval are required. |
 
-Also enable:
+Dated audit and remediation reports describe the settings at the time they were written. Use this file, or a fresh read, for the current state.
 
-- Require a pull request before merging
-- Require branches to be up to date before merging
-- Do not allow bypassing the above settings
-- Restrict who can push to `main`
-
-## When to apply protection
-
-Apply protection only after a pull request from this branch shows both `verify` and `security` succeeding, and only with explicit authorization. Do not require `scan` globally.
-
-## Proposed protection payload
-
-Apply only with explicit authorization:
+## Re-checking
 
 ```bash
-gh api --method PUT repos/JCuff-create/True-lengths-/branches/main/protection --input - <<'EOF'
-{
-  "required_status_checks": {
-    "strict": true,
-    "contexts": ["verify", "security"]
-  },
-  "enforce_admins": true,
-  "required_pull_request_reviews": {
-    "required_approving_review_count": 1
-  },
-  "restrictions": null
-}
-EOF
+gh api repos/JCuff-create/True-lengths-/branches/main/protection
+gh api repos/JCuff-create/True-lengths-/rulesets
 ```
 
-If the repository uses GitHub rulesets instead of classic protection, require the same two check names: `verify` and `security`.
+Reading protection details requires admin access. Any change to these settings needs the owner's explicit approval.

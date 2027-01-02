@@ -1,0 +1,38 @@
+---
+description: Coordinate lead, development, QA, review, and daily reporting without duplicate work or production changes
+alwaysApply: true
+---
+
+# Autonomous workflow
+
+Use the four project rules plus `docs/autonomous-workflow.md`. `scripts/agent-workflow.mjs` owns all workflow state.
+
+## Caps
+
+- At most 2 active tickets.
+- At most 2 correction cycles per ticket after the first attempt. A third failure escalates to the owner.
+- One QA run and one code-review run per pull request revision.
+- Do not start best-of-n runs, extra cloud agents, or paid model fallbacks.
+
+## Assignment lock
+
+- Implement only issues labeled `approved`. `proposed` is not approval. Only the owner applies `approved`.
+- Change workflow state only through `node scripts/agent-workflow.mjs` or `node scripts/claim-agent-ticket.mjs`. Never edit `agent:*` labels or `refs/agent-workflow/` by hand.
+- Use a fresh unique run ID for every run. If a command exits nonzero, stop work on that ticket.
+- One issue per branch and worktree: `agent/issue-<number>-<slug>`.
+
+## Submission
+
+- The owner's `approved` label on an issue is the request to commit that ticket's work, push its `agent/issue-<number>-<slug>` branch, and open or update its draft pull request. It authorizes nothing else.
+
+## QA and review
+
+- Failed QA or review returns the ticket to development through `agent:changes-requested`.
+- Code review starts only after QA passes on the latest pull request commit.
+- On `STALE_COMMIT`, escalate to the owner and stop.
+
+## Stop conditions
+
+- No approved issues: do nothing.
+- Do not retry past the correction cap.
+- Merge, deploy, production writes, and branch-protection changes still require the owner's explicit approval.

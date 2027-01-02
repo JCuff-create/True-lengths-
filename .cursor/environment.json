@@ -1,0 +1,10 @@
+{
+  "name": "True Lengths Salon OS",
+  "install": "bash scripts/setup-cloud-env.sh",
+  "ports": [
+    {
+      "name": "dev-server",
+      "port": 3000
+    }
+  ]
+}
