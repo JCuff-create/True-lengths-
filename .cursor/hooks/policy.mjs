@@ -1432,10 +1432,32 @@ function checkGhApi(args, cmd, ctx) {
   }
   method = (method || (hasBody ? 'POST' : 'GET')).toUpperCase();
   if (method === 'GET' || method === 'HEAD') return null;
-  if (addsApprovedLabel([endpoint, ...fields])) return REASONS.approve;
+  if (labelsRoute(endpoint)) {
+    const got = readLabelSources(sources, cmd, ctx);
+    if (got.reason) return got.reason;
+    if (addsApprovedLabel([endpoint, body, got.text])) return REASONS.approve;
+  } else if (addsApprovedLabel([endpoint, ...fields])) return REASONS.approve;
   const expanded = expandWriteTarget(endpoint);
   if (expanded === null) return uninspectableCommand(ctx);
   return checkApiWrite(expanded, body);
+}
+
+function labelsRoute(endpoint) {
+  const route = String(endpoint).replace(/^https?:\/\/[^/]+/i, '').replace(/[?#].*$/, '');
+  return /\/labels\/?$/.test(route);
+}
+
+function readLabelSources(sources, cmd, ctx) {
+  const parts = [];
+  for (const source of sources) {
+    if (source.opaque) return { reason: uninspectableCommand(ctx) };
+    if ('inline' in source) { parts.push(source.inline); continue; }
+    if (!('file' in source)) continue;
+    const got = STDIN_PATHS.test(source.file) || source.file === '-' ? stdinBody(cmd, cmd, ctx) : readBodyFile(source.file, cmd, ctx);
+    if (!('text' in got)) return { reason: got.reason };
+    parts.push(got.text);
+  }
+  return { text: parts.join('\n') };
 }
 
 function addsApprovedLabel(args) {
@@ -1579,6 +1601,8 @@ function checkHttp(name, args, cmd, ctx) {
   }
   const text = [...args, ...bodies].join('\n');
   method = (method || (hasBody ? 'POST' : 'GET')).toUpperCase();
+  const leaked = secretExpansion(text);
+  if (leaked) return leaked;
   const destinations = [];
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
@@ -1629,7 +1653,11 @@ function checkHttp(name, args, cmd, ctx) {
   for (const arg of destinations) {
     const expanded = expandWriteTarget(arg);
     if (expanded === null) return uninspectableCommand(ctx);
-    if (addsApprovedLabel([expanded, text])) return REASONS.approve;
+    if (labelsRoute(expanded)) {
+      const got = readLabelSources(httpSources(name, args, cmd), cmd, ctx);
+      if (got.reason) return got.reason;
+      if (addsApprovedLabel([expanded, text, got.text])) return REASONS.approve;
+    } else if (addsApprovedLabel([expanded, text])) return REASONS.approve;
     const reason = /github\.com/i.test(expanded) && checkApiWrite(expanded, text);
     if (reason) return reason;
   }

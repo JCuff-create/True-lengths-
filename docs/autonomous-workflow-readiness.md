@@ -297,6 +297,15 @@ A later review reported remaining gaps on `988fa82`.
 | Dropping the whitespace check treated comment prose as a secret path. | Medium | A spaced argument is a secret path only when it has a separator or is a credential filename. |
 | GraphQL label writes were denied only when the body contained `approved`. | Medium | `addLabelsToLabelable` and `updateIssue` label writes are denied when the label is `approved` or the label ID is opaque. |
 
+## Label body and HTTP secret remediation (2027-01-02)
+
+The security reviewer reported two Medium findings on `988fa82` that `33c2264` did not close.
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| A labels write could add `approved` from a file or stdin body. | Medium | The file or stdin body is read before a labels write is allowed. |
+| `curl`, `wget`, and `http` could send a secret environment expansion. | Medium | Those clients deny the same secret expansions that `gh` already denies. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.
