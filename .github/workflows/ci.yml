@@ -37,6 +37,9 @@ jobs:
       - name: Lint (TypeScript)
         run: npm run lint
 
+      - name: Agent workflow tests
+        run: npm run test:agent-workflow
+
       - name: AI assistant tests
         run: npm run test:ai
 

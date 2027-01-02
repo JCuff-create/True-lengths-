@@ -1,0 +1,43 @@
+---
+description: Run existing tests with synthetic data in isolated environments
+alwaysApply: true
+---
+
+# Testing and isolated data
+
+## Before submitting
+
+Run the existing checks that apply to the change. At minimum, run the CI suites in `.github/workflows/ci.yml` and `.github/workflows/security.yml`:
+
+```bash
+npm run lint
+npm run test:ai
+npm run test:ai:rules
+npm run test:inventory
+npm run test:inventory-restock
+npm run test:marketing
+npm run test:loyalty
+npm run build
+npm run test:secrets
+npm run test:security
+npm run test:rules
+npm run test:storage
+npm run test:auth
+npm run test:pilot-api
+npm run test:third-audit-api
+npm run test:fourth-audit-api
+npm run test:fifth-audit-api
+npm run audit:prod
+```
+
+Also run the matching `package.json` scripts and nearby files in `tests/` when the change touches that area, including avatars, password reset, availability, and stylist directory.
+
+- Use the existing Node test runner and Firebase emulator scripts. Do not add a new test framework unless the owner approved it.
+- If a check cannot run, record the command, the blocker, and the remaining risk. Do not claim the suite passed.
+
+## Synthetic data and isolation
+
+- Use synthetic fixtures from `tests/` and emulator projects. Do not copy production customer records into tests, docs, screenshots, or chat.
+- Run Firestore, Storage, and Auth rule tests against the Firebase emulators. Prefer the existing scripts, including `npm run test:rules`, `npm run test:storage`, and `npm run test:ai:rules`.
+- Use isolated demo emulator project IDs. Do not point tests, local writes, or seed scripts at the live named production database.
+- Keep each worktree on its own emulator or port set when tests or servers run in parallel.

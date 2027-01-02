@@ -26,7 +26,7 @@ This checklist is for a later controlled single-salon pilot decision. Completing
 | Complete local suite | Done | Lint, unit, security, rules, storage, Auth, AI rules, secrets, audit, build |
 | Hosted `verify` and `security` on the updated commit | Done | Both checks SUCCESS on `5df992f`; fifth-audit Auth API 9 passed, 0 failed |
 | Independent verification of the updated release commit | Pending | Request a fresh independent reassessment |
-| `main` requires an approving review (IA-14) | Remaining | Do not change protection without approval |
+| `main` requires an approving review (IA-14) | Done | One approving review required as of 2026-12-30; see `GITHUB_BRANCH_PROTECTION.md` |
 | Reviewed `salonId` migration | Remaining | Dry-run only; no live migration |
 | Authorized production inventory of legacy enrollment links | Remaining | Do not scan or modify production records without approval |
 | Production appointment overlap index `salonId` + `stylistId` + `date` | Declared locally | Deploy and `READY` verification still require separate approval |

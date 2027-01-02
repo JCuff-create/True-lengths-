@@ -1,0 +1,28 @@
+---
+description: Protect production data, secrets, branch protections, and release controls
+alwaysApply: true
+---
+
+# Production safety
+
+These limits apply to every agent, including research, debugging, and release preparation.
+
+## Customer data and secrets
+
+- Never access production customer data. Do not read, export, query, copy, or display live Auth users, Firestore documents, Storage objects, backups, or inbox contents.
+- Never access production secrets. Do not open, print, copy, or paste `.env`, `.env.local`, service-account keys, API keys, tokens, or hosted environment values.
+- Use `.env.example` for variable names only. If a local secret is required, ask the owner to enter it outside chat.
+- Read-only inspection of source, rules, and public health endpoints is allowed. Live customer data and secret stores are not.
+
+## Branch protections
+
+- Preserve existing branch protections on `main` and any other protected branch.
+- Do not disable required checks, reduce review requirements, allow force-pushes, or change protection settings.
+- Do not bypass protections with admin overrides, direct pushes, or rewritten history.
+
+## Merge, deploy, and production changes
+
+- Never merge a pull request, deploy, or modify production without the owner's **explicit approval for that action**.
+- Approval of an earlier stage, a draft PR, or a passing test run is not approval to merge, deploy, migrate, restore, revoke tokens, or change IAM, billing, monitoring, or branch protection.
+- Do not run production write scripts, even in dry-run-looking wrappers, unless the owner approved that exact command.
+- Follow `GITHUB_BRANCH_PROTECTION.md`, `DEPLOYMENT.md`, and `PRODUCTION_READINESS_CHECKLIST.md` only as read-only references unless the owner approved the named action.
