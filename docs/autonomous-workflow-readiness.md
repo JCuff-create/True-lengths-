@@ -369,6 +369,18 @@ The security reviewer reported two Medium findings on `988fa82` that `33c2264` d
 | Archive extracts, `rsync` into the repository, and `git checkout` or `git restore` could replace a guard hook file. | High | Those writes are denied when the destination can replace a guard hook file. Listing an archive stays allowed. |
 | `create_file` and `put_file` skipped the hook edit guard. | Medium | Any tool that names a guard hook path is denied unless it is a read. |
 
+## Wrapper directories, label filters, and late hook writes (2027-01-02)
+
+| Finding | Severity | Resolution |
+| --- | --- | --- |
+| An assigned `sudo -D` or `env -C` directory skipped the hook write check. | High | The directory is expanded when it is a known assignment. An unresolved directory denies the write. |
+| `gh issue list --label approved` was denied as an approval write. | Medium | `--label` and `-l` are treated as approval writes only for `create` and `edit`. List filters stay allowed. |
+| `git apply` read the patch before a later `--directory`. | High | The apply directory is read before any patch file is checked. |
+| A patch `Move to` a hook path skipped the edit guard. | Medium | `Move to` and `Move File` targets are checked. |
+| `gh discussion list` was denied as an unknown command. | Low | The known `gh` command groups include the commands this CLI reports. |
+| `rsync --exclude` made the exclude directory look like the source. | High | Rsync option values are skipped before the source and destination are chosen. |
+| `git checkout -- .` and `git restore .` could replace the guard files. | High | A checkout or restore path that contains the guard files is denied. A branch checkout stays allowed. |
+
 ## Remaining blockers
 
 1. Automations are not created or activated. Each run is billed and needs owner approval.

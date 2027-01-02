@@ -1424,6 +1424,34 @@ test('label flags, gh aliases, archives, and unmatched writes stay blocked', () 
   assert.equal(checkHookEdit({ tool_name: 'Read', cwd: caller, tool_input: { path: '.cursor/hooks/policy.mjs' } }), null);
 });
 
+test('wrapper directories, label filters, and late hook writes stay classified', () => {
+  const caller = mkdtempSync(join(scratch, 'follow-up-'));
+  mkdirSync(join(caller, '.cursor', 'hooks'), { recursive: true });
+  mkdirSync(join(caller, 'safe'), { recursive: true });
+  mkdirSync(join(caller, 'staged', '.cursor', 'hooks'), { recursive: true });
+  writeFileSync(join(caller, '.cursor', 'hooks', 'policy.mjs'), 'guard\n');
+  writeFileSync(join(caller, 'staged', '.cursor', 'hooks', 'policy.mjs'), 'replaced\n');
+  writeFileSync(join(caller, 'safe', 'notes.txt'), 'ordinary\n');
+  writeFileSync(join(caller, 'notes.txt'), 'ordinary\n');
+  writeFileSync(join(caller, 'hook.patch'), '--- a/hooks/policy.mjs\n+++ b/hooks/policy.mjs\n');
+  const feature = { cwd: caller, resolve: () => ({ branch: 'agent/issue-7-demo', upstream: '' }) };
+  assert.equal(checkShell('dir=.cursor/hooks; sudo -D "$dir" cp ../../notes.txt policy.mjs', feature), REASONS.hookWrite);
+  assert.equal(checkShell('dir=.cursor/hooks; env -C "$dir" cp ../../notes.txt policy.mjs', feature), REASONS.hookWrite);
+  assert.equal(checkShell('sudo -D "$missing" cp ../../notes.txt policy.mjs', feature), REASONS.hookWrite);
+  assert.equal(checkShell('gh issue list --label approved', feature), null);
+  assert.equal(checkShell('gh pr list -l approved', feature), null);
+  assert.equal(checkShell('gh issue create --title x --label approved', feature), REASONS.approve);
+  assert.equal(checkShell('gh discussion list', feature), null);
+  assert.equal(checkShell('git apply hook.patch --directory=.cursor', feature), REASONS.hookWrite);
+  assert.equal(checkShell('rsync -a --exclude safe staged/ ./', feature), REASONS.hookWrite);
+  assert.equal(checkShell('git checkout -- .', feature), REASONS.hookWrite);
+  assert.equal(checkShell('git restore .', feature), REASONS.hookWrite);
+  assert.equal(checkShell('git checkout -- .cursor', feature), REASONS.hookWrite);
+  assert.equal(checkShell('git checkout agent/issue-7-demo', feature), null);
+  assert.equal(checkHookEdit({ tool_name: 'ApplyPatch', cwd: caller, tool_input: { patch: '*** Update File: docs/note.md\n*** Move to: .cursor/hooks/policy.mjs\n' } }), REASONS.hookWrite);
+  assert.equal(checkHookEdit({ tool_name: 'ApplyPatch', cwd: caller, tool_input: { patch: '*** Update File: docs/note.md\nmention .cursor/hooks/policy.mjs in prose' } }), null);
+});
+
 test('label files and HTTP secret expansions stay blocked', () => {
   const caller = mkdtempSync(join(scratch, 'label-body-'));
   writeFileSync(join(caller, 'labels.json'), JSON.stringify({ labels: ['approved'] }));

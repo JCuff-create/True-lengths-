@@ -1176,7 +1176,7 @@ function checkGit(args, ctx, depth = 0) {
   }
   if (sub === 'checkout' || sub === 'restore' || sub === 'switch') {
     const files = rest.includes('--') ? rest.slice(rest.indexOf('--') + 1) : rest.filter((arg) => !arg.startsWith('-'));
-    if (files.some((file) => hookGuardPath(file, local))) return REASONS.hookWrite;
+    if (files.some((file) => hookGuardPath(file, local) || destinationTouchesGuard(file, local))) return REASONS.hookWrite;
   }
   if (sameCheckout && (sub === 'checkout' || sub === 'switch')) {
     const flag = rest.findIndex((a) => ['-b', '-B', '-c', '-C', '--create', '--orphan'].includes(a));
@@ -1642,15 +1642,18 @@ function checkGh(args, cmd, ctx) {
   if (group === 'pr' && action === 'merge') return REASONS.prMerge;
   if (group === 'alias' && action && action !== 'list') return REASONS.gitOverride;
   if (group === 'config' && args.some((arg) => /^aliases\./i.test(arg) || arg === 'set' && args.some((item) => /^aliases\./i.test(item)))) return REASONS.gitOverride;
-  const knownGh = new Set(['alias', 'api', 'attestation', 'auth', 'browse', 'cache', 'codespace', 'completion', 'config', 'extension', 'gist', 'gpg-key', 'help', 'issue', 'label', 'org', 'pr', 'preview', 'project', 'release', 'repo', 'ruleset', 'run', 'search', 'secret', 'ssh-key', 'status', 'variable', 'workflow']);
+  const knownGh = new Set(['agent-task', 'alias', 'api', 'attestation', 'auth', 'browse', 'cache', 'codespace', 'completion', 'config', 'copilot', 'discussion', 'event', 'extension', 'gist', 'gpg-key', 'help', 'issue', 'label', 'licenses', 'org', 'pr', 'preview', 'project', 'release', 'repo', 'ruleset', 'run', 'search', 'secret', 'skill', 'ssh-key', 'status', 'variable', 'workflow']);
   if (group && !knownGh.has(group)) return uninspectableCommand(ctx);
+  const labelWrite = action === 'create' || action === 'edit';
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
-    const label = arg === '--add-label' || arg === '--remove-label' || arg === '--label' || arg === '-l' ? args[i + 1] ?? ''
+    const addLabel = arg === '--add-label' || arg === '--remove-label' || arg.startsWith('--add-label=');
+    const namedLabel = labelWrite && (arg === '--label' || arg === '-l' || arg.startsWith('--label=') || /^-l.+/.test(arg));
+    const label = arg === '--add-label' || arg === '--remove-label' || (labelWrite && (arg === '--label' || arg === '-l')) ? args[i + 1] ?? ''
       : arg.startsWith('--add-label=') ? arg.slice(12)
-      : arg.startsWith('--label=') ? arg.slice(8)
-      : /^-l.+/.test(arg) ? arg.slice(2) : '';
-    if (!label || arg === '--remove-label') continue;
+      : labelWrite && arg.startsWith('--label=') ? arg.slice(8)
+      : labelWrite && /^-l.+/.test(arg) ? arg.slice(2) : '';
+    if (!label || arg === '--remove-label' || (!addLabel && !namedLabel)) continue;
     let name = label;
     if (/[$`]/.test(name)) {
       const expanded = expandGuardedVerb(name, ctx);
@@ -2424,8 +2427,12 @@ function checkHookWrite(raw, cmd, ctx) {
   const found = { calls: [], alternates: [] };
   const words = unwrap(raw, found);
   let writeCtx = ctx;
-  if (found.chdir && !/[$`]/.test(found.chdir)) writeCtx = { ...ctx, cwd: resolvePath(ctx.cwd, found.chdir) };
   const name = commandName(words[0] ?? '');
+  if (found.chdir) {
+    const dir = /[$`]/.test(found.chdir) ? expandGuardedVerb(found.chdir, ctx) : found.chdir;
+    if (dir) writeCtx = { ...ctx, cwd: resolvePath(ctx.cwd, dir) };
+    else if (['cp', 'mv', 'rm', 'tee', 'install', 'truncate', 'dd', 'ln', 'link', 'rsync', 'tar', 'patch', 'unzip', 'sed', 'perl'].includes(name) || (name === 'git' && words.some((word) => ['checkout', 'restore', 'switch', 'apply'].includes(word)))) return REASONS.hookWrite;
+  }
   const operands = words.slice(1).filter((word) => !word.startsWith('-'));
   if (['cp', 'mv', 'rm', 'tee', 'install', 'truncate', 'dd', 'ln', 'link'].includes(name)) {
     const targetDir = name === 'cp' || name === 'mv' || name === 'install' ? copyTargetDirectory(words) : '';
@@ -2444,12 +2451,16 @@ function checkHookWrite(raw, cmd, ctx) {
   const archiveWrite = checkArchiveWrite(name, words, writeCtx);
   if (archiveWrite) return archiveWrite;
   if (name === 'git' && words.includes('apply')) {
-    let applyDir = '';
     const applyArgs = words.slice(words.indexOf('apply') + 1);
+    let applyDir = '';
+    for (let i = 0; i < applyArgs.length; i += 1) {
+      if (applyArgs[i] === '--directory') applyDir = applyArgs[i + 1] ?? '';
+      else if (applyArgs[i].startsWith('--directory=')) applyDir = applyArgs[i].slice('--directory='.length);
+    }
     for (let i = 0; i < applyArgs.length; i += 1) {
       const word = applyArgs[i];
-      if (word === '--directory') { applyDir = applyArgs[i + 1] ?? ''; continue; }
-      if (word.startsWith('--directory=')) { applyDir = word.slice('--directory='.length); continue; }
+      if (word === '--directory') { i += 1; continue; }
+      if (word.startsWith('--directory=')) continue;
       if (word.startsWith('-')) {
         if (hookGuardPath(word.replace(/^--directory=/, ''), writeCtx)) return REASONS.hookWrite;
         continue;
@@ -2499,11 +2510,24 @@ function sourceWritesGuard(source, dest, ctx) {
   return stack.length > 0;
 }
 
+const RSYNC_VALUE = new Set(['--exclude', '--include', '--exclude-from', '--include-from', '--files-from', '--filter', '-e', '--rsh', '--rsync-path', '--port', '--log-file', '--password-file', '--chmod', '--chown', '--usermap', '--groupmap', '--out-format', '--timeout', '--contimeout', '--max-size', '--min-size', '--block-size', '--modify-window', '--temp-dir', '-T', '--compare-dest', '--copy-dest', '--link-dest', '--backup-dir', '--suffix', '-f']);
+
+function rsyncOperands(words) {
+  const operands = [];
+  for (let i = 1; i < words.length; i += 1) {
+    const word = words[i];
+    if (RSYNC_VALUE.has(word)) { i += 1; continue; }
+    if (word.startsWith('-')) continue;
+    operands.push(word);
+  }
+  return operands;
+}
+
 function checkArchiveWrite(name, words, ctx) {
   if (name === 'tar' && !words.some((word) => word === '--extract' || word === '--get' || /^-[^-]*x/.test(word))) return null;
   if (name === 'unzip' && words.some((word) => word === '-l' || word === '-Z' || word === '-v')) return null;
   if (!['tar', 'unzip', 'rsync'].includes(name)) return null;
-  const operands = words.slice(1).filter((word) => !word.startsWith('-'));
+  const operands = rsyncOperands(words);
   let dest = '.';
   if (name === 'tar') {
     const at = words.findIndex((word) => word === '-C' || word === '--directory');
@@ -2530,6 +2554,7 @@ function checkArchiveWrite(name, words, ctx) {
 function patchTargets(text) {
   const targets = [];
   for (const match of String(text).matchAll(/^\*\*\* (?:Update|Add|Delete) File:\s*(.+)$/gm)) targets.push(match[1].trim());
+  for (const match of String(text).matchAll(/^\*\*\* Move (?:to|File):\s*(.+)$/gm)) targets.push(match[1].trim());
   for (const match of String(text).matchAll(/^\+\+\+\s+(?:[ab]\/)?(.+)$/gm)) targets.push(match[1].trim());
   return targets;
 }
